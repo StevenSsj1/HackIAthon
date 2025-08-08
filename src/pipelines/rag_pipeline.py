@@ -1,0 +1,78 @@
+from langgraph.graph import StateGraph, START, END
+from src.agents.extractor import ExtractorAgent
+from src.agents.section_llm import SectionLLMAgent
+from src.agents.verify import VerifyAgent
+from src.agents.compare import ComparatorAgent
+from src.utils.openai_llm import OpenAIProvider
+from src.utils.ruc_validator import RUCValidator
+
+class RAGGraphPipeline:
+    def __init__(self, openai_api_key=None, use_llm_for_verify=False):
+        # Agentes
+        self.extractor     = ExtractorAgent(api_key=openai_api_key)
+        self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
+        self.section_agent = SectionLLMAgent(self.openai_llm)
+        self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
+        self.comparator    = ComparatorAgent()
+        self.ruc_validator = RUCValidator()
+
+        # Definición del grafo
+        self.graph = StateGraph(dict, name="MAS-RAG-Pipeline")
+        self.graph.add_node("extract",      self.extract)
+        self.graph.add_node("section",      self.section)
+        self.graph.add_node("verify",       self.verify)
+        self.graph.add_node("ruc_validate", self.ruc_validate)
+        self.graph.add_node("compare",      self.compare)
+
+        # Conexiones
+        self.graph.add_edge(START,         "extract")
+        self.graph.add_edge("extract",     "section")
+        self.graph.add_edge("section",     "verify")
+        self.graph.add_edge("verify",      "ruc_validate")
+        self.graph.add_edge("ruc_validate","compare")
+        self.graph.add_edge("compare",     END)
+
+        # Compilamos el grafo en un runner
+        self.runner = self.graph.compile()
+
+    def extract(self, state):
+        texts = {
+            name: self.extractor.extract_full_text(path)
+            for name, path in state["doc_paths"].items()
+        }
+        state["texts"] = texts
+        return state
+
+    def section(self, state):
+        state["sections"] = {
+            name: self.section_agent.classify_sections(text)
+            for name, text in state["texts"].items()
+        }
+        return state
+
+    def verify(self, state):
+        state["alerts"] = {
+            name: self.verify_agent.validate(sections)
+            for name, sections in state["sections"].items()
+        }
+        return state
+
+    def ruc_validate(self, state):
+        rucs, valid = {}, {}
+        for name, sections in state["sections"].items():
+            r = self.ruc_validator.extract_ruc(sections)
+            rucs[name] = r
+            valid[name] = self.ruc_validator.validate_ruc(r) if r else None
+        state["rucs"]      = rucs
+        state["ruc_valid"] = valid
+        return state
+
+    def compare(self, state):
+        state["comparison_table"]    = self.comparator.compare(state["sections"])
+        state["numeric_comparison"]  = self.comparator.compare_numeric(state["sections"])
+        return state
+
+    def run(self, doc_paths):
+        initial_state = {"doc_paths": doc_paths}
+        # Ejecutamos el grafo compilado
+        return self.runner.invoke(initial_state)

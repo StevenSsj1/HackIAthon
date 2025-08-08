@@ -3,19 +3,19 @@ import os
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from src.config import GEMINI_API_KEY
-from src.utils.gemini_llm import GeminiLLM
+from src.config import OPENAI_API_KEY
+from src.utils.openai_llm import OpenAIProvider
 
 def test_generate():
-    print("== Test: Generación de texto con Gemini ==")
-    llm = GeminiLLM(api_key=GEMINI_API_KEY)
+    print("== Test: Generación de texto con OpenAIProvider ==")
+    llm = OpenAIProvider(api_key=OPENAI_API_KEY)
     prompt = "Resume en una frase el objetivo de los procesos de licitación."
     respuesta = llm.generate(prompt)
     print("Respuesta:", respuesta)
 
 def test_embeddings():
-    print("== Test: Embeddings con Gemini ==")
-    llm = GeminiLLM(api_key=GEMINI_API_KEY)
+    print("== Test: Embeddings con OpenAIProvider ==")
+    llm = OpenAIProvider(api_key=OPENAI_API_KEY)
     textos = [
         "Contrato de seguro de vida.",
         "Coberturas de incendio y líneas aliadas."
@@ -27,3 +27,4 @@ def test_embeddings():
 if __name__ == "__main__":
     test_generate()
     test_embeddings()
+
