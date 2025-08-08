@@ -1,5 +1,3 @@
-# src/agents/comparator_agent.py
-
 import pandas as pd
 
 class ComparatorAgent:
