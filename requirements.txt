@@ -1,0 +1,11 @@
+google-generativeai
+langchain
+chromadb
+gradio
+pypdf
+pandas
+numpy
+scikit-learn
+beautifulsoup4
+requests
+python-dotenv
