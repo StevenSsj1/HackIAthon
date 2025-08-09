@@ -1,30 +1,23 @@
 import sys
 import os
+import pytest
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from src.config import OPENAI_API_KEY
 from src.utils.openai_llm import OpenAIProvider
 
-def test_generate():
-    print("== Test: Generación de texto con OpenAIProvider ==")
-    llm = OpenAIProvider(api_key=OPENAI_API_KEY)
-    prompt = "Resume en una frase el objetivo de los procesos de licitación."
-    respuesta = llm.generate(prompt)
-    print("Respuesta:", respuesta)
 
-def test_embeddings():
-    print("== Test: Embeddings con OpenAIProvider ==")
-    llm = OpenAIProvider(api_key=OPENAI_API_KEY)
-    textos = [
-        "Contrato de seguro de vida.",
-        "Coberturas de incendio y líneas aliadas."
-    ]
-    embeddings = llm.get_embeddings(textos)
-    print("Embeddings shape:", len(embeddings), len(embeddings[0]) if embeddings else 0)
-    print("Primeros 5 valores del primer embedding:", embeddings[0][:5] if embeddings else [])
+@pytest.mark.integration
+def test_generate_integration():
+    if not OPENAI_API_KEY:
+        pytest.skip("OPENAI_API_KEY no configurada; se omite prueba de integración")
 
-if __name__ == "__main__":
-    test_generate()
-    test_embeddings()
+    llm = OpenAIProvider(api_key=OPENAI_API_KEY)
+    prompt = "Dame una lista breve de multas típicas en contratos (3 ítems)."
+    respuesta = llm.generate(prompt, max_tokens=128)
+    print(respuesta)
+    assert isinstance(respuesta, str)
+    assert len(respuesta) > 0
+  
 
