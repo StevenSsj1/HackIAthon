@@ -41,6 +41,10 @@ class RAGGraphPipeline:
             for name, path in state["doc_paths"].items()
         }
         state["texts"] = texts
+
+        # 2) Indexación en Chroma (una sola vez por corrida)
+        self.extractor.build_vectorstore(state["doc_paths"], chunk_size=1000, chunk_overlap=150)
+
         return state
 
     def section(self, state):
