@@ -7,3 +7,7 @@ gradio>=3.0
 pypdf>=3.10.0
 pandas>=1.4
 python-dotenv>=0.21
+pymupdf
+langchain_openai
+rank_bm25
+langchain-chroma

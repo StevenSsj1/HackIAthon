@@ -9,7 +9,7 @@ from src.utils.ruc_validator import RUCValidator
 class RAGGraphPipeline:
     def __init__(self, openai_api_key=None, use_llm_for_verify=False):
         # Agentes
-        self.extractor     = ExtractorAgent(api_key=openai_api_key)
+        self.extractor     = ExtractorAgent(api_key=openai_api_key,persist_dir=".chroma")
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
@@ -44,10 +44,12 @@ class RAGGraphPipeline:
         return state
 
     def section(self, state):
-        state["sections"] = {
-            name: self.section_agent.classify_sections(text)
-            for name, text in state["texts"].items()
-        }
+        sections_per_doc = {}
+        for name, text in state["texts"].items():
+            retriever = self.extractor.get_retriever(state["doc_paths"][name])
+            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever)
+            sections_per_doc[name] = sec_agent.classify_sections(text)
+        state["sections"] = sections_per_doc
         return state
 
     def verify(self, state):
