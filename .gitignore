@@ -1,10 +1,2 @@
 .env
-src/__pycache__/__init__.cpython-313.pyc
 *.pyc
-*.pyc
-/src/__pycache__
-*.pyc
-src/__pycache__/__init__.cpython-313.pyc
-src/__pycache__/config.cpython-313.pyc
-src/utils/__pycache__/__init__.cpython-313.pyc
-src/utils/__pycache__/gemini_llm.cpython-313.pyc
