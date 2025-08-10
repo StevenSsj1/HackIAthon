@@ -18,8 +18,8 @@ def refresh_choices():
 
 
 with gr.Blocks() as demo:
-    gr.Markdown("## 📊 Análisis de Documentos")
-    gr.Markdown("Selecciona un PDF ya subido para visualizar su análisis.")
+    gr.Markdown("## 📊 Análisis de Documentos (individual)")
+    gr.Markdown("Selecciona un PDF ya subido para visualizar sus secciones y alertas.")
 
     with gr.Row():
         file_selector = gr.Dropdown(
@@ -30,17 +30,12 @@ with gr.Blocks() as demo:
         )
         refresh_btn = gr.Button("🔄 Refrescar archivos", variant="secondary")
 
-
     resumen = gr.Textbox(label="Resumen del análisis", lines=2)
 
     with gr.Tabs():
-        with gr.Tab("Doc1"):
-            sec1 = gr.Dataframe(label="Secciones Doc1", interactive=False)
-            al1 = gr.Dataframe(label="Alertas Doc1", interactive=False)
-
-
-    comp = gr.Dataframe(label="Tabla Comparativa", interactive=False)
-    numc = gr.Dataframe(label="Comparación Numérica", interactive=False)
+        with gr.Tab("Doc"):
+            sec1 = gr.Dataframe(label="Secciones", interactive=False)
+            al1  = gr.Dataframe(label="Alertas",   interactive=False)
 
     # Eventos
     refresh_btn.click(fn=refresh_choices, inputs=None, outputs=file_selector)
@@ -49,35 +44,35 @@ with gr.Blocks() as demo:
     # Wrapper para mapear el resultado completo a la UI simplificada (1 doc)
     def _analyze_selection(selection):
         if not selection:
-            return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+            empty = gr.update()
+            return empty, empty, empty
         # analizamos con la API completa y seleccionamos sólo lo necesario
         res = analyze_documents([selection])
-        return res[0], res[1], res[4], res[7], res[8]
+        # res[0]=resumen, res[1]=sec1, res[4]=al1 en tu summary actual
+        return res[0], res[1], res[4]
 
     # Analizar automáticamente al cambiar la selección
     file_selector.change(
         fn=_analyze_selection,
         inputs=file_selector,
-        outputs=[resumen, sec1, al1, comp, numc],
+        outputs=[resumen, sec1, al1],
         show_progress="full",
     )
 
     # Si viene ?file=nombre.pdf en la URL, analizar automáticamente ese archivo
     def _analyze_from_query(request: gr.Request):
-        # Obtener query param ?file=...
         try:
             qp = getattr(request, "query_params", {}) or {}
-            # Gradio expone starlette Request; query_params es Mapping
             fname = qp.get("file") if hasattr(qp, "get") else None
         except Exception:
             fname = None
         if not fname:
-            return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+            empty = gr.update()
+            return empty, empty, empty
         return _analyze_selection(fname)
 
     demo.load(
         fn=_analyze_from_query,
         inputs=None,
-    outputs=[resumen, sec1, al1, comp, numc],
+        outputs=[resumen, sec1, al1],
     )
-

@@ -13,7 +13,7 @@ from langchain_community.retrievers import BM25Retriever
 from langchain.retrievers import EnsembleRetriever
 from langchain.chains import RetrievalQA
 from langchain_core.documents import Document
-from src.config import OPENAI_API_KEY
+from src.config import OPENAI_API_KEY, MODEL_NAME, EMBEDDING_MODEL
 
 class ExtractorAgent:
     def __init__(
@@ -25,8 +25,8 @@ class ExtractorAgent:
         bm25_cache_dir: Optional[str] = None,
     ):
         self.api_key = api_key or OPENAI_API_KEY
-        self.model_name = model_name
-        self.embedding_model = embedding_model
+        self.model_name = model_name or MODEL_NAME
+        self.embedding_model = embedding_model or EMBEDDING_MODEL
         self.persist_dir = persist_dir or ".chroma"
         self.bm25_cache_dir = bm25_cache_dir or os.path.join(self.persist_dir, "bm25_cache")
         os.makedirs(self.persist_dir, exist_ok=True)
