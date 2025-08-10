@@ -12,8 +12,8 @@ from src.pipelines.rag_pipeline import RAGGraphPipeline
 
 # ---------- Parámetros de análisis ----------
 # Ajusta estos para que coincidan con tu chunking real
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 150
+CHUNK_SIZE = 1200
+CHUNK_OVERLAP = 120
 TOKENIZER_NAME = "cl100k_base"  # para OpenAI embeddings/4o suele funcionar bien
 
 # ---------- Helpers de métricas (auto-contenidos) ----------
