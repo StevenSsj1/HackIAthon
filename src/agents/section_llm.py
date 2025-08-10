@@ -28,6 +28,81 @@ def _join_with_budget(paragraphs, max_tokens: int) -> str:
 
 BULLETS_RX = re.compile(r"[\u2022\u25AA\u25CF\u25E6\u2219\u2043\u204C\u204D\uf0b7\uf0a7\uf0d8\uf0fc\uf076]")
 
+def _sorted_section_chunks(chunks: List[Document], canon: str) -> List[Document]:
+    """Filtra por sección canónica y ordena por (page, chunk_index)."""
+    if not chunks:
+        return []
+    out = []
+    for ch in chunks:
+        sec = _canon_from_chunk_meta(ch.metadata.get("section"))
+        if not sec:
+            # fallback: intenta heading en la 1ª línea del chunk
+            head = (ch.page_content or "").splitlines()[0] if ch.page_content else ""
+            sec = _canon_from_token(_norm(re.sub(r"[:\-–].*$", "", head)))
+        if sec == canon:
+            out.append(ch)
+    return sorted(out, key=lambda d: (d.metadata.get("page", -1), d.metadata.get("chunk_index", -1)))
+
+def _build_humanize_units_from_chunks(
+    chunks: List[Document],
+    canon: str,
+    *,
+    unit_tokens: int = 900,     # tamaño objetivo de cada “unidad” (entrada del LLM)
+    overlap_tokens: int = 120,  # solape entre unidades para coherencia
+    max_units: int = 6,         # límite duro de unidades por sección
+) -> List[str]:
+    """
+    Convierte los chunks de una sección en unidades por tokens para resumir (map-reduce).
+    No re-embebe ni re-chunkea PDFs; usa lo que ya tienes en memoria.
+    """
+    chs = _sorted_section_chunks(chunks, canon)
+    if not chs:
+        return []
+
+    # 1) limpiar cada chunk para ahorrar tokens
+    paras: List[str] = []
+    for d in chs:
+        if not d or not d.page_content:
+            continue
+        txt = clean_text_block(d.page_content)
+        # split por párrafos “reales”
+        for p in re.split(r"\n{2,}", txt):
+            p = p.strip()
+            if p:
+                paras.append(p)
+
+    # 2) empacar en “unidades” por presupuesto de tokens, con overlap
+    units: List[str] = []
+    cur: List[str] = []
+    cur_tok = 0
+    for p in paras:
+        t = _toklen(p)
+        if cur and (cur_tok + t > unit_tokens):
+            units.append("\n\n".join(cur))
+            if len(units) >= max_units:
+                break
+            # construir overlap con el final de la unidad anterior
+            if overlap_tokens > 0:
+                # toma párrafos desde el final hasta cubrir ~overlap_tokens
+                back, acc = [], 0
+                for sp in reversed(cur):
+                    acc += _toklen(sp)
+                    back.append(sp)
+                    if acc >= overlap_tokens:
+                        break
+                cur = list(reversed(back))
+                cur_tok = sum(_toklen(x) for x in cur)
+            else:
+                cur, cur_tok = [], 0
+        cur.append(p)
+        cur_tok += t
+
+    if cur and len(units) < max_units:
+        units.append("\n\n".join(cur))
+
+    return units
+
+
 def clean_text_block(s: str) -> str:
     if not s: return s
     # quita encabezados/pies típicos
@@ -48,64 +123,57 @@ def clean_text_block(s: str) -> str:
 def summarize_for_humans(
     llm,
     section_name: str,
-    raw_text: str,
+    raw_text: str = "",
     *,
     strategy: str = "budget",          # "budget" | "mapreduce"
-    input_budget_tokens: int = 5000,   # seguro para gpt-3.5 (16k) + prompt/out
-    per_chunk_tokens: int = 900,       # para mapreduce
+    input_budget_tokens: int = 5000,   # para "budget"
+    per_chunk_tokens: int = 900,       # NO usado aquí (lo controla _build_humanize_units_from_chunks)
     per_chunk_out: int = 120,
-    final_out: int = 300
+    final_out: int = 300,
+    units: Optional[List[str]] = None  # NUEVO: pasas unidades ya construidas
 ) -> str:
+    """
+    Si 'units' está presente, hace map-reduce sobre esas unidades.
+    Si no, usa el texto (budget clásico) como antes.
+    """
+    # Caso 1: unidades ya preparadas (recomendado)
+    if units:
+        partials = []
+        for u in units:
+            if not u.strip():
+                continue
+            pmt = (
+                f"Resumen intermedio (máx {per_chunk_out} tokens). "
+                f"Extrae SOLO lo esencial para la sección '{section_name}'. "
+                f"Conserva cifras y condiciones.\n\nTEXTO:\n{u}\n\nResumen:"
+            )
+            part = llm.generate(pmt, temperature=0.0, max_tokens=per_chunk_out).strip()
+            if part:
+                partials.append(part)
+
+        combined = "\n\n".join(partials) if partials else ""
+        final_prompt = (
+            f"Síntesis final, clara y profesional, de la sección '{section_name}'. "
+            f"NO inventes nada; mantén cifras y condiciones clave. 6-8 líneas.\n\n"
+            f"INSUMOS:\n{combined}\n\nResumen:"
+        )
+        return llm.generate(final_prompt, temperature=0.0, max_tokens=final_out).strip()
+
+    # Caso 2: sin unidades -> budget clásico
     if not raw_text.strip():
         return ""
 
     text = clean_text_block(raw_text)
-
-    if strategy == "budget":
-        # Corta por párrafos hasta cumplir presupuesto
-        paras = [p for p in re.split(r"\n{2,}", text) if p.strip()]
-        budgeted = _join_with_budget(paras, input_budget_tokens)
-        prompt = (
-            f"Resume en español, claro y profesional, la sección '{section_name}'. "
-            f"NO inventes datos; conserva cifras, fechas y condiciones. "
-            f"Usa viñetas normales si aplica. 5-8 líneas máximo.\n\n"
-            f"TEXTO:\n{budgeted}\n\nResumen:"
-        )
-        return llm.generate(prompt, temperature=0.0, max_tokens=final_out).strip()
-
-    # strategy == "mapreduce"
     paras = [p for p in re.split(r"\n{2,}", text) if p.strip()]
-
-    # 1) trocea en sub-bloques ~per_chunk_tokens
-    chunks, cur, curtok = [], [], 0
-    for p in paras:
-        t = _toklen(p)
-        if curtok + t > per_chunk_tokens and cur:
-            chunks.append("\n\n".join(cur))
-            cur, curtok = [], 0
-        cur.append(p); curtok += t
-    if cur:
-        chunks.append("\n\n".join(cur))
-
-    # 2) resumen parcial por chunk
-    partials = []
-    for ch in chunks:
-        pmt = (
-            f"Resumen intermedio (máx {per_chunk_out} tokens). "
-            f"Extrae SOLO lo esencial para la sección '{section_name}'. "
-            f"Conserva cifras y condiciones.\n\nTEXTO:\n{ch}\n\nResumen:"
-        )
-        part = llm.generate(pmt, temperature=0.0, max_tokens=per_chunk_out).strip()
-        partials.append(part)
-
-    # 3) resumen final
-    combined = "\n\n".join(partials)
-    final_prompt = (
-        f"Síntesis final, clara y profesional, de la sección '{section_name}'. "
-        f"NO inventes nada; mantén cifras y condiciones clave. 6-8 líneas.\n\n"
-        f"INSUMOS:\n{combined}\n\nResumen:"
+    budgeted = _join_with_budget(paras, input_budget_tokens)
+    prompt = (
+        f"Resume en español, claro y profesional, la sección '{section_name}'. "
+        f"NO inventes datos; conserva cifras, fechas y condiciones. "
+        f"Usa viñetas normales si aplica. 5-8 líneas máximo.\n\n"
+        f"TEXTO:\n{budgeted}\n\nResumen:"
     )
-    return llm.generate(final_prompt, temperature=0.0, max_tokens=final_out).strip()
+    return llm.generate(prompt, temperature=0.0, max_tokens=final_out).strip()
+
 
 # ---------- Helpers ----------
 
@@ -429,7 +497,6 @@ class SectionLLMAgent:
                     if d and d.page_content:
                         paras.extend([p for p in re.split(r"\n{2,}", d.page_content) if p.strip()])
                 context = _join_with_budget(paras, max_tokens=3000)
-                context = "\n\n".join(d.page_content for d in docs if d and d.page_content)
                 prompt = (
                     f"Usa SOLO el CONTEXTO y extrae la sección '{sec}'. "
                     f"Responde con texto literal del documento.\n\nCONTEXTO:\n{context}\n\n---\nSección '{sec}':"
@@ -441,15 +508,27 @@ class SectionLLMAgent:
         # 5) produce clean/summary para UI
         clean = {k: clean_text_block(v) if v.strip() else v for k, v in raw.items()}
         if self.render_mode == "summary":
-            human = {
-                k: summarize_for_humans(
-                    self.llm, k, clean[k],
-                    strategy="budget",            # o "mapreduce" si prefieres más fidelidad
+            human = {}
+            for k, raw_k in clean.items():
+                if not raw_k.strip():
+                    human[k] = raw_k
+                    continue
+                # Preferir unidades desde chunks (si están disponibles) para no exceder contexto
+                units = _build_humanize_units_from_chunks(
+                    chunks or [], k,
+                    unit_tokens=900,
+                    overlap_tokens=120,
+                    max_units=6
+                ) if chunks else None
+
+                human[k] = summarize_for_humans(
+                    self.llm, k, raw_text=raw_k,
+                    strategy="mapreduce" if units else "budget",
                     input_budget_tokens=5000,
-                    final_out=300
-                ) if clean[k].strip() else clean[k]
-                for k in clean
-            }
+                    per_chunk_out=120,
+                    final_out=300,
+                    units=units  # <- clave
+                )
             return {"sections_raw": raw, "sections_clean": clean, "sections_summary": human}
         elif self.render_mode == "clean":
             return {"sections_raw": raw, "sections_clean": clean}
