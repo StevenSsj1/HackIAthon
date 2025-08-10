@@ -5,3 +5,4 @@
 *.pyc
 *.pyc
 src/utils/__pycache__/__init__.cpython-313.pyc
+*.pyc
