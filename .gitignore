@@ -8,3 +8,5 @@ src/utils/__pycache__/__init__.cpython-313.pyc
 src/utils/__pycache__/gemini_llm.cpython-313.pyc
 .chroma
 *.pyc
+/data/uploads
+/src/__pycache__
