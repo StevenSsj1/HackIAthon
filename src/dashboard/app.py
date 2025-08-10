@@ -9,18 +9,19 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from src.config import OPENAI_API_KEY
 from src.pipelines.rag_pipeline import RAGGraphPipeline
 
-# Inicializamos el pipeline usando OpenAI
+# Inicializamos el pipeline usando OpenAI (puedes pasar allowed_types si quieres reglas duras)
 pipeline = RAGGraphPipeline(openai_api_key=OPENAI_API_KEY)
 
 def analyze_documents(files):
-    # files es una lista de TempFiles con atributo .name (filepath)
     doc_paths = {os.path.basename(f.name): f.name for f in files}
-
     results = pipeline.run(doc_paths)
 
-    # Construir tablas de secciones y alertas (hasta 3 docs)
     section_tables, alert_tables = [], []
     names = list(results["sections"].keys())
+
+    # Observaciones RUC
+    ruc_check = results.get("ruc_check", {}) or {}
+
     for i in range(3):
         if i < len(names):
             nm = names[i]
@@ -32,14 +33,45 @@ def analyze_documents(files):
                 [(k, "\n".join(v) if v else "OK") for k, v in results["alerts"][nm].items()],
                 columns=["Sección", "Alertas"]
             )
+
+            # Agregar fila RUC a la tabla de alertas
+            rc = ruc_check.get(nm, {}) or {}
+            ruc = rc.get("ruc", "")
+            ok = rc.get("ok", False)
+            reason = rc.get("reason") or ""
+            if ruc:
+                if ok:
+                    al_df.loc[len(al_df)] = ["RUC", f"{ruc} ✅"]
+                else:
+                    al_df.loc[len(al_df)] = ["RUC", f"{ruc} ❌ {reason}"]
+            else:
+                al_df.loc[len(al_df)] = ["RUC", "No detectado en el documento"]
+
         else:
             sec_df = pd.DataFrame(columns=["Sección", "Contenido"])
             al_df  = pd.DataFrame(columns=["Sección", "Alertas"])
+
         section_tables.append(sec_df)
         alert_tables.append(al_df)
 
+    # Texto resumen
+    obs_lines = []
+    for nm in names:
+        rc = ruc_check.get(nm, {}) or {}
+        ruc = rc.get("ruc", "")
+        ok = rc.get("ok", False)
+        reason = rc.get("reason") or ""
+        if ruc:
+            if ok:
+                obs_lines.append(f"{nm}: RUC {ruc} ✅ compatible con el objeto del contrato.")
+            else:
+                obs_lines.append(f"{nm}: RUC {ruc} ❌ no compatible. Motivo: {reason}")
+        else:
+            obs_lines.append(f"{nm}: No se detectó RUC en el documento.")
+    resumen_text = " | ".join(obs_lines) if obs_lines else "Sin observaciones de RUC."
+
     return (
-        "Procesados: " + ", ".join(names),
+        f"Procesados: {', '.join(names)}. {resumen_text}",
         section_tables[0], section_tables[1], section_tables[2],
         alert_tables[0], alert_tables[1], alert_tables[2],
         results["comparison_table"],
