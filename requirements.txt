@@ -11,3 +11,5 @@ pymupdf
 langchain_openai
 rank_bm25
 langchain-chroma
+selenium 
+webdriver-manager

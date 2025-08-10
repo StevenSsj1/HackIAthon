@@ -4,17 +4,17 @@ from src.agents.section_llm import SectionLLMAgent
 from src.agents.verify import VerifyAgent
 from src.agents.compare import ComparatorAgent
 from src.utils.openai_llm import OpenAIProvider
-from src.utils.ruc_validator import RUCValidator
+from src.agents.ruc_agent import RUCComplianceAgent  # versión HTTP
 
 class RAGGraphPipeline:
-    def __init__(self, openai_api_key=None, use_llm_for_verify=False):
-        # Agentes
-        self.extractor     = ExtractorAgent(api_key=openai_api_key,persist_dir=".chroma")
+    def __init__(self, openai_api_key=None, use_llm_for_verify=False, allowed_types=None, http_timeout: int = 15):
+        self.extractor     = ExtractorAgent(api_key=openai_api_key, persist_dir=".chroma")
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
         self.comparator    = ComparatorAgent()
-        self.ruc_validator = RUCValidator()
+        # Agente RUC vía HTTP (sin captcha)
+        self.ruc_agent     = RUCComplianceAgent(allowed_types=set(allowed_types or []), http_timeout=http_timeout)
 
         # Definición del grafo
         self.graph = StateGraph(dict, name="MAS-RAG-Pipeline")
@@ -60,13 +60,23 @@ class RAGGraphPipeline:
         return state
 
     def ruc_validate(self, state):
-        rucs, valid = {}, {}
+        """
+        Consulta el SRI vía HTTP y cruza con un resumen obtenido con RAG
+        usando ExtractorAgent.answer_query() (siempre que esté disponible).
+        """
+        rucs, checks = {}, {}
         for name, sections in state["sections"].items():
-            r = self.ruc_validator.extract_ruc(sections)
-            rucs[name] = r
-            valid[name] = self.ruc_validator.validate_ruc(r) if r else None
-        state["rucs"]      = rucs
-        state["ruc_valid"] = valid
+            pdf_path = state["doc_paths"][name]
+
+            def answer_query_fn(q: str, _path=pdf_path):
+                return self.extractor.answer_query(_path, q)
+
+            result = self.ruc_agent.run(sections, answer_query_fn=answer_query_fn)
+            checks[name] = result
+            rucs[name] = result.get("ruc") or None
+
+        state["rucs"] = rucs
+        state["ruc_check"] = checks
         return state
 
     def compare(self, state):
@@ -76,5 +86,4 @@ class RAGGraphPipeline:
 
     def run(self, doc_paths):
         initial_state = {"doc_paths": doc_paths}
-        # Ejecutamos el grafo compilado
         return self.runner.invoke(initial_state)

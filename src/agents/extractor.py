@@ -5,19 +5,19 @@ import pathlib, hashlib
 from langchain_community.retrievers import BM25Retriever
 from langchain.retrievers import EnsembleRetriever
 from langchain.chains import RetrievalQA
-from src.config import OPENAI_API_KEY
+from src.config import OPENAI_API_KEY, MODEL_NAME, EMBEDDING_MODEL
 
 class ExtractorAgent:
     def __init__(
         self,
         api_key: str = None,
-        model_name: str = "gpt-3.5-turbo",
-        embedding_model: str = "text-embedding-3-small",
+        model_name: str = None,
+        embedding_model: str = None,
         persist_dir: str = None,
     ):
         self.api_key = api_key or OPENAI_API_KEY
-        self.model_name = model_name
-        self.embedding_model = embedding_model
+        self.model_name = model_name or MODEL_NAME
+        self.embedding_model = embedding_model or EMBEDDING_MODEL
         self.persist_dir = persist_dir
 
     def extract_full_text(self, pdf_path: str) -> str:
