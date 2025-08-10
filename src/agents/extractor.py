@@ -234,8 +234,6 @@ class ExtractorAgent:
             retriever=retriever,
             chain_type="stuff",
             return_source_documents=False,
-            return_source_documents=False,
         )
         result = qa_chain.invoke(query)
         return result["result"]
-
