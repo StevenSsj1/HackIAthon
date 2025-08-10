@@ -124,5 +124,4 @@ class RAGGraphPipeline:
 
     def run(self, doc_paths):
         initial_state = {"doc_paths": doc_paths}
-        # Ejecutamos el grafo compilado
         return self.runner.invoke(initial_state)

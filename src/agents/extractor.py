@@ -19,8 +19,8 @@ class ExtractorAgent:
     def __init__(
         self,
         api_key: str = None,
-        model_name: str = "gpt-3.5-turbo",
-        embedding_model: str = "text-embedding-3-small",
+        model_name: str = None,
+        embedding_model: str = None,
         persist_dir: str = None,
         bm25_cache_dir: Optional[str] = None,
     ):
@@ -234,6 +234,8 @@ class ExtractorAgent:
             retriever=retriever,
             chain_type="stuff",
             return_source_documents=False,
+            return_source_documents=False,
         )
         result = qa_chain.invoke(query)
         return result["result"]
+
