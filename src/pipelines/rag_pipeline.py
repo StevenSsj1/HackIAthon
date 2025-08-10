@@ -73,7 +73,7 @@ class RAGGraphPipeline:
 
         for name, text in state["texts"].items():
             retriever = self.extractor.get_retriever(state["doc_paths"][name])
-            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever, render_mode="raw")
+            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever, render_mode="summary")
             out = sec_agent.classify_sections(text, chunks=state["chunks"].get(name))
 
             # soporta ambas formas (por si no activas clean/summary)
