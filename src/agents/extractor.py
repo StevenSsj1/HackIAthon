@@ -1,17 +1,19 @@
-from utils.vectorstore_utils import (
-    ensure_chroma,
-    index_documents,
-    get_mmr_retriever,
-    get_multi_query_retriever,
-)
-from utils.pdf_parser import parse_pdf_text
-from langchain_community.embeddings import OpenAIEmbeddings
-from langchain_community.chat_models import ChatOpenAI
-from langchain_community.vectorstores import Chroma
+from __future__ import annotations
+import os
+import pathlib
+import hashlib
+import pickle
+import json
+from typing import Optional
+
+from src.utils.pdf_parser import chunk_pdf, parse_pdf_text
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_chroma import Chroma
+from langchain_community.retrievers import BM25Retriever
+from langchain.retrievers import EnsembleRetriever
 from langchain.chains import RetrievalQA
-from langchain.prompts import PromptTemplate
+from langchain_core.documents import Document
 from src.config import OPENAI_API_KEY
-from typing import Dict, Optional
 
 class ExtractorAgent:
     def __init__(
@@ -19,195 +21,219 @@ class ExtractorAgent:
         api_key: str = None,
         model_name: str = "gpt-3.5-turbo",
         embedding_model: str = "text-embedding-3-small",
-        persist_dir: str = "./chroma_store",
-        collection_name: str = "licitaciones_kb",
+        persist_dir: str = None,
+        bm25_cache_dir: Optional[str] = None,
     ):
-        """
-        api_key: OpenAI API key
-        model_name: chat model for QA
-        embedding_model: model for embeddings
-        persist_dir: optional Chroma persistence directory
-        """
         self.api_key = api_key or OPENAI_API_KEY
         self.model_name = model_name
         self.embedding_model = embedding_model
-        self.persist_dir = persist_dir
-        self.collection_name = collection_name
+        self.persist_dir = persist_dir or ".chroma"
+        self.bm25_cache_dir = bm25_cache_dir or os.path.join(self.persist_dir, "bm25_cache")
+        os.makedirs(self.persist_dir, exist_ok=True)
+        os.makedirs(self.bm25_cache_dir, exist_ok=True)
 
-        # Se inicializa on-demand
-        self._vectordb = None
+    # --- Utilidades básicas ---
+
+    def _bm25_paths(self, collection_name: str):
+        corpus_path = os.path.join(self.bm25_cache_dir, f"{collection_name}.corpus.jsonl")
+        bm25_path   = os.path.join(self.bm25_cache_dir, f"{collection_name}.bm25.pkl")
+        return corpus_path, bm25_path
+
+    def _save_corpus_cache(self, collection_name: str, documents: list[Document]):
+        corpus_path, _ = self._bm25_paths(collection_name)
+        try:
+            with open(corpus_path, "w", encoding="utf-8") as f:
+                for d in documents:
+                    json.dump({"text": d.page_content, "metadata": d.metadata}, f, ensure_ascii=False)
+                    f.write("\n")
+            self._log(f"Corpus cache escrito: {corpus_path} ({len(documents)} docs)")
+        except Exception as e:
+            self._log(f"ERROR guardando corpus cache: {e}")
+            raise
+
+    def _load_corpus_cache(self, collection_name: str) -> list[Document] | None:
+        corpus_path, _ = self._bm25_paths(collection_name)
+        if not os.path.exists(corpus_path):
+            return None
+        docs = []
+        try:
+            with open(corpus_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    obj = json.loads(line)
+                    docs.append(Document(page_content=obj["text"], metadata=obj.get("metadata") or {}))
+            self._log(f"Corpus cache cargado: {corpus_path} ({len(docs)} docs)")
+            return docs
+        except Exception as e:
+            self._log(f"ERROR leyendo corpus cache: {e}")
+            return None
+
+    def _save_bm25_cache(self, collection_name: str, bm25: BM25Retriever):
+        _, bm25_path = self._bm25_paths(collection_name)
+        try:
+            with open(bm25_path, "wb") as f:
+                pickle.dump(bm25, f)
+            self._log(f"BM25 cache escrito: {bm25_path}")
+        except Exception as e:
+            # No frenamos la app si falla el pickle; ya tenemos el corpus cache.
+            self._log(f"ADVERTENCIA: no se pudo guardar BM25 pickle ({bm25_path}): {e}")
+
+    def _load_bm25_cache(self, collection_name: str) -> BM25Retriever | None:
+        _, bm25_path = self._bm25_paths(collection_name)
+        if not os.path.exists(bm25_path):
+            return None
+        try:
+            with open(bm25_path, "rb") as f:
+                bm25 = pickle.load(f)
+            self._log(f"BM25 cache cargado: {bm25_path}")
+            return bm25
+        except Exception as e:
+            self._log(f"ADVERTENCIA: no se pudo leer BM25 pickle ({bm25_path}): {e}")
+            return None
+
+    @staticmethod
+    def _file_hash(path: str) -> str:
+        data = pathlib.Path(path).read_bytes()
+        return hashlib.md5(data).hexdigest()[:12]
 
     def extract_full_text(self, pdf_path: str) -> str:
-        """
-        Extrae y concatena el texto de todas las páginas de un PDF.
-        """
         return parse_pdf_text(pdf_path)
 
-    # def build_vectorstore(self, pdf_path: str):
-    #     """
-    #     Crea una base vectorial ChromaDB desde los chunks del PDF, usando OpenAI embeddings.
-    #     """
-    #     chunks = chunk_pdf(pdf_path)
-    #     embedding_model = OpenAIEmbeddings(
-    #         model=self.embedding_model,
-    #         openai_api_key=self.api_key,
-    #     )
-    #     vectordb = Chroma.from_documents(
-    #         chunks,
-    #         embedding_model,
-    #         persist_directory=self.persist_dir
-    #     )
-    #     return vectordb
-
     def get_llm(self, temperature: float = 0.0):
-        """
-        Retorna una instancia de ChatOpenAI para uso en QA.
-        """
         return ChatOpenAI(
-            model_name=self.model_name,
+            model=self.model_name,
             temperature=temperature,
-            openai_api_key=self.api_key,
+            api_key=self.api_key,
+        )
+    
+    def get_indexed_chunks(self, pdf_path: str):
+        """
+        Devuelve los chunks indexados (contenido + metadata) SIN re-embebear ni re-chunkear.
+        """
+        vectordb = self.build_vectorstore(pdf_path)  # respeta caché por archivo
+        stored = vectordb.get(include=["documents", "metadatas"])
+        texts = stored.get("documents", []) or []
+        metas = stored.get("metadatas", []) or []
+        return [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
+
+    def get_collection_info(self, pdf_path: str):
+        """
+        Devuelve info básica del índice por archivo (útil para guardarlo en el state).
+        """
+        vectordb = self.build_vectorstore(pdf_path)
+        return {
+            "collection_name": vectordb._collection.name,   # nombre público en langchain_chroma
+            "persist_dir": self.persist_dir,
+        }
+
+    # --- Vectorstore por archivo (cache robusta y sin duplicados) ---
+
+    def build_vectorstore(self, pdf_path: str, *, doc_type: Optional[str] = None,
+                          chunk_size: int = 1200, chunk_overlap: int = 120) -> Chroma:
+        """
+        Crea o reutiliza una colección por archivo:
+        - Nombre: mas_{md5(file)}
+        - Evita re-embeddings si ya existen docs
+        - Inserta con IDs deterministas (doc_id-page-chunk_index)
+        """
+        collection_name = self._collection_name_for(pdf_path)
+        embedding = OpenAIEmbeddings(model=self.embedding_model, api_key=self.api_key)
+
+        # Abre/crea colección
+        vectordb = Chroma(
+            collection_name=collection_name,
+            embedding_function=embedding,
+            persist_directory=self.persist_dir,
         )
 
-    # def get_retriever(self, pdf_path: str):
-    #     """
-    #     Retorna el retriever (Chroma) para QA o búsquedas contextuales.
-    #     """
-    #     vectordb = self.build_vectorstore(pdf_path)
-    #     return vectordb.as_retriever()
+        # ¿Ya hay algo? (sin atributos privados)
+        existing = vectordb.get(limit=1)
+        if existing and existing.get("ids"):
+            return vectordb  # ya indexado
 
-    # def answer_query(self, pdf_path: str, query: str) -> str:
-    #     """
-    #     Responde una pregunta sobre el PDF usando RAG con RetrievalQA.
-    #     """
-    #     retriever = self.get_retriever(pdf_path)
-    #     llm = self.get_llm()
-    #     qa_chain = RetrievalQA.from_chain_type(
-    #         llm=llm,
-    #         retriever=retriever,
-    #         chain_type="stuff",
-    #         return_source_documents=False
-    #     )
-    #     result = qa_chain.invoke(query)
-    #     return result["result"]
-    
-    # --- VectorStore ---
-    def _ensure_vectordb(self):
-        if self._vectordb is None:
-            self._vectordb = ensure_chroma(
-                collection_name=self.collection_name,
-                persist_dir=self.persist_dir,
-                embedding_model=self.embedding_model,
-                api_key=self.api_key,
-            )
-        return self._vectordb
-
-    def build_vectorstore(
-        self,
-        doc_paths: Dict[str, str],
-        *,
-        chunk_size: int = 800,
-        chunk_overlap: int = 120,
-        doc_types: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, str]:
-        vectordb = self._ensure_vectordb()
-        return index_documents(
-            doc_paths=doc_paths,
-            vectordb=vectordb,
+        # Si está vacía, indexamos con metadata enriquecida y IDs deterministas
+        doc_name = pathlib.Path(pdf_path).stem
+        chunks = chunk_pdf(
+            pdf_path,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
-            doc_types=doc_types,
+            doc_type=doc_type,
+            doc_name=doc_name,
+            enrich_metadata=True,
         )
 
-    # --- Retriever ---
-    def get_retriever(
-        self,
-        *,
-        k: int = 6,
-        fetch_k: int = 24,
-        lambda_mult: float = 0.7,
-        filters: Optional[dict] = None,
-        use_multi_query: bool = False,
-    ):
-        vectordb = self._ensure_vectordb()
-        base = get_mmr_retriever(
-            vectordb,
-            k=k,
-            fetch_k=fetch_k,
-            lambda_mult=lambda_mult,
-            filters=filters,
-        )
-        if not use_multi_query:
-            return base
-        llm = self.get_llm(temperature=0.0)
-        return get_multi_query_retriever(base, llm)
+        # Deterministic IDs (evita duplicados si se reintenta)
+        to_add_ids = []
+        for i, ch in enumerate(chunks):
+            page = ch.metadata.get("page", "p?")
+            idx = ch.metadata.get("chunk_index", i)
+            doc_id = ch.metadata.get("doc_id")  # = md5(file)
+            to_add_ids.append(f"{doc_id}-{page}-{idx}")
 
-    # --- Prompt y QA ---
-    @staticmethod
-    def _structured_prompt() -> PromptTemplate:
-        template = """
-Eres un analista legal/técnico para licitaciones. Responde en español, breve y estructurado.
+        vectordb.add_documents(chunks, ids=to_add_ids)
+        return vectordb
 
-Consulta del usuario:
-{question}
+    # --- BM25 cacheado + Ensemble (BM25 + MMR embeddings) ---
 
-Usa EXCLUSIVAMENTE la información del contexto recuperado (fragmentos). 
-Si falta información, dilo claramente.
+    def _bm25_cache_path(self, collection_name: str) -> str:
+        return os.path.join(self.bm25_cache_dir, f"{collection_name}.pkl")
 
-Devuelve en este formato:
-- Resumen: ...
-- Cumplimiento: (Sí/Parcial/No) + breve justificación
-- Riesgos/alertas: ...
-- Detalle clave: lista de puntos críticos
-- Citas: referencia "doc_name - página - sección (si existe)"
+    def _load_or_build_bm25(self, vectordb: Chroma, collection_name: str) -> BM25Retriever:
+        # 1) Intenta BM25 pickle
+        bm25 = self._load_bm25_cache(collection_name)
+        if bm25 is not None:
+            return bm25
 
-Fragmentos:
-{context}
-"""
-        return PromptTemplate(template=template, input_variables=["question", "context"])
+        # 2) Intenta corpus JSONL
+        corpus_docs = self._load_corpus_cache(collection_name)
+        if corpus_docs is None:
+            # 3) Si no hay corpus en disco, lo extraemos de Chroma una sola vez
+            stored = vectordb.get(include=["documents", "metadatas"])
+            texts = stored.get("documents", []) or []
+            metas = stored.get("metadatas", []) or []
+            corpus_docs = [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
+            # guarda corpus para próximas veces
+            self._save_corpus_cache(collection_name, corpus_docs)
 
-    def answer_query(
-        self,
-        query: str,
-        *,
-        k: int = 6,
-        fetch_k: int = 24,
-        lambda_mult: float = 0.7,
-        filters: Optional[dict] = None,
-        use_multi_query: bool = False,
-        return_sources: bool = True,
-    ):
-        retriever = self.get_retriever(
-            k=k,
-            fetch_k=fetch_k,
-            lambda_mult=lambda_mult,
-            filters=filters,
-            use_multi_query=use_multi_query,
-        )
-        llm = self.get_llm(temperature=0.0)
-        prompt = self._structured_prompt()
+        # 4) Construye BM25 en memoria (rápido) y cachea pickle si es posible
+        bm25 = BM25Retriever.from_documents(corpus_docs)
+        bm25.k = 8
+        self._save_bm25_cache(collection_name, bm25)
+        return bm25
+    
+    def _collection_name_for(self, pdf_path: str) -> str:
+        # mismo esquema que usas al construir
+        file_id = self._file_hash(pdf_path)
+        return f"mas_{file_id}"
 
+    def _log(self, *args):
+        print("[ExtractorAgent]", *args)
+
+    def get_retriever(self, pdf_path: str):
+        """
+        Retriever híbrido:
+        - Embeddings MMR: k=8, fetch_k=20
+        - BM25 cacheado en disco por colección
+        """
+        vectordb = self.build_vectorstore(pdf_path)
+        emb_ret = vectordb.as_retriever(search_type="mmr", search_kwargs={"k": 8, "fetch_k": 20})
+
+        # BM25 cacheado por colección
+        collection_name = self._collection_name_for(pdf_path)  # estable, sin atributos privados
+        bm25 = self._load_or_build_bm25(vectordb, collection_name)
+
+        # Ensamble: prioriza levemente BM25 (términos legales exactos), luego semántica
+        return EnsembleRetriever(retrievers=[bm25, emb_ret], weights=[0.55, 0.45])
+
+    # --- QA ---
+
+    def answer_query(self, pdf_path: str, query: str) -> str:
+        retriever = self.get_retriever(pdf_path)
+        llm = self.get_llm()
         qa_chain = RetrievalQA.from_chain_type(
             llm=llm,
             retriever=retriever,
             chain_type="stuff",
-            return_source_documents=return_sources,
-            chain_type_kwargs={"prompt": prompt},
+            return_source_documents=False,
         )
-
-        result = qa_chain.invoke({"query": query})
-        out = {"answer": result.get("result", "")}
-        if return_sources:
-            srcs = result.get("source_documents", []) or []
-            out["sources"] = [
-                {
-                    "doc_name": d.metadata.get("doc_name"),
-                    "doc_id": d.metadata.get("doc_id"),
-                    "page": d.metadata.get("page"),
-                    "section": d.metadata.get("section"),
-                    "source": d.metadata.get("source"),
-                    "snippet": (d.page_content[:300] + "…") if len(d.page_content) > 300 else d.page_content,
-                }
-                for d in srcs
-            ]
-        return out
+        result = qa_chain.invoke(query)
+        return result["result"]
