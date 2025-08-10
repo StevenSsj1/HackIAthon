@@ -9,7 +9,7 @@ from src.utils.ruc_validator import RUCValidator
 class RAGGraphPipeline:
     def __init__(self, openai_api_key=None, use_llm_for_verify=False):
         # Agentes
-        self.extractor     = ExtractorAgent(api_key=openai_api_key)
+        self.extractor     = ExtractorAgent(api_key=openai_api_key,persist_dir=".chroma")
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
@@ -40,18 +40,40 @@ class RAGGraphPipeline:
             name: self.extractor.extract_full_text(path)
             for name, path in state["doc_paths"].items()
         }
-        state["texts"] = texts
 
-        # 2) Indexación en Chroma (una sola vez por corrida)
-        self.extractor.build_vectorstore(state["doc_paths"], chunk_size=1000, chunk_overlap=150)
+        # 2) Indexar/cargar VectorStore por archivo (rápido, cacheado) y exponer metadata
+        chunks_by_doc = {}
+        index_info_by_doc = {}
+        doc_ids = {}
 
+        for name, path in state["doc_paths"].items():
+            # build_vectorstore NO re-embebea si ya existe (rápido)
+            _ = self.extractor.build_vectorstore(path)
+
+            # Chunks con metadata enriquecida, ya extraídos del índice (SIN re-chunkear)
+            chunks = self.extractor.get_indexed_chunks(path)
+            chunks_by_doc[name] = chunks
+
+            # Info del índice (por si otro nodo quiere reabrir Chroma)
+            index_info_by_doc[name] = self.extractor.get_collection_info(path)
+
+            # Doc_id (md5 del archivo), útil para trazabilidad/filtros
+            if chunks:
+                doc_ids[name] = chunks[0].metadata.get("doc_id")
+
+        state["texts"]      = texts
+        state["chunks"]     = chunks_by_doc       # <- listo para tu SectionLLMAgent cuando lo necesites
+        state["indexes"]    = index_info_by_doc   # <- {name: {"collection_name","persist_dir"}}
+        state["doc_ids"]    = doc_ids
         return state
 
     def section(self, state):
-        state["sections"] = {
-            name: self.section_agent.classify_sections(text)
-            for name, text in state["texts"].items()
-        }
+        sections_per_doc = {}
+        for name, text in state["texts"].items():
+            retriever = self.extractor.get_retriever(state["doc_paths"][name])
+            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever)
+            sections_per_doc[name] = sec_agent.classify_sections(text)
+        state["sections"] = sections_per_doc
         return state
 
     def verify(self, state):
