@@ -8,12 +8,12 @@ from src.agents.ruc_agent import RUCComplianceAgent  # versión HTTP
 
 class RAGGraphPipeline:
     def __init__(self, openai_api_key=None, use_llm_for_verify=False, allowed_types=None, http_timeout: int = 15):
-        self.extractor     = ExtractorAgent(api_key=openai_api_key, persist_dir=".chroma")
+        # Agentes
+        self.extractor     = ExtractorAgent(api_key=openai_api_key,persist_dir=".chroma")
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
         self.comparator    = ComparatorAgent()
-        # Agente RUC vía HTTP (sin captcha)
         self.ruc_agent     = RUCComplianceAgent(allowed_types=set(allowed_types or []), http_timeout=http_timeout)
 
         # Definición del grafo
@@ -40,16 +40,54 @@ class RAGGraphPipeline:
             name: self.extractor.extract_full_text(path)
             for name, path in state["doc_paths"].items()
         }
-        state["texts"] = texts
+
+        # 2) Indexar/cargar VectorStore por archivo (rápido, cacheado) y exponer metadata
+        chunks_by_doc = {}
+        index_info_by_doc = {}
+        doc_ids = {}
+
+        for name, path in state["doc_paths"].items():
+            # build_vectorstore NO re-embebea si ya existe (rápido)
+            _ = self.extractor.build_vectorstore(path)
+
+            # Chunks con metadata enriquecida, ya extraídos del índice (SIN re-chunkear)
+            chunks = self.extractor.get_indexed_chunks(path)
+            chunks_by_doc[name] = chunks
+
+            # Info del índice (por si otro nodo quiere reabrir Chroma)
+            index_info_by_doc[name] = self.extractor.get_collection_info(path)
+
+            # Doc_id (md5 del archivo), útil para trazabilidad/filtros
+            if chunks:
+                doc_ids[name] = chunks[0].metadata.get("doc_id")
+
+        state["texts"]      = texts
+        state["chunks"]     = chunks_by_doc       # <- listo para tu SectionLLMAgent cuando lo necesites
+        state["indexes"]    = index_info_by_doc   # <- {name: {"collection_name","persist_dir"}}
+        state["doc_ids"]    = doc_ids
         return state
 
     def section(self, state):
-        sections_per_doc = {}
+        sections_per_doc_raw = {}
+        sections_per_doc_clean = {}
+
         for name, text in state["texts"].items():
             retriever = self.extractor.get_retriever(state["doc_paths"][name])
-            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever)
-            sections_per_doc[name] = sec_agent.classify_sections(text)
-        state["sections"] = sections_per_doc
+            sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever, render_mode="summary")
+            out = sec_agent.classify_sections(text, chunks=state["chunks"].get(name))
+
+            # soporta ambas formas (por si no activas clean/summary)
+            if isinstance(out, dict) and "sections_raw" in out:
+                sections_per_doc_raw[name] = out["sections_raw"]
+                sections_per_doc_clean[name] = out.get("sections_clean", out["sections_raw"])
+            else:
+                # compat: si devolviera solo dict de secciones
+                sections_per_doc_raw[name] = out
+                sections_per_doc_clean[name] = out
+
+        # usa 'clean' para UI / verify; conserva raw para auditoría
+        state["sections_raw"] = sections_per_doc_raw
+        state["sections"]     = sections_per_doc_clean
         return state
 
     def verify(self, state):
