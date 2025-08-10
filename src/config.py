@@ -8,5 +8,5 @@ load_dotenv(dotenv_path=ENV_PATH, override=True)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 
-# DATA_DIR = os.path.join(BASE_DIR, "data")
-# UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
+MODEL_NAME=os.getenv("MODEL_NAME")
+EMBEDDING_MODEL=os.getenv("EMBEDDING_MODEL")
