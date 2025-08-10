@@ -1,16 +1,17 @@
 import os
 import openai
+from src.config import OPENAI_API_KEY, MODEL_NAME, EMBEDDING_MODEL
 
 class OpenAIProvider:
-    def __init__(self, api_key=None, model_name="gpt-3.5-turbo-16k", embedding_model="text-embedding-3-small"):
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
+    def __init__(self, api_key=None, model_name=None, embedding_model=None):
+        self.api_key = api_key or OPENAI_API_KEY
+        self.model_name = model_name or MODEL_NAME
+        self.embedding_model = embedding_model or EMBEDDING_MODEL
         if not self.api_key:
             raise ValueError(
                 "OpenAI API key not found. Set OPENAI_API_KEY env var or pass to constructor."
             )
         openai.api_key = self.api_key
-        self.model_name = model_name
-        self.embedding_model = embedding_model
 
     def generate(self, prompt: str, temperature: float = 0.0, max_tokens: int = 512, **kwargs) -> str:
         """
