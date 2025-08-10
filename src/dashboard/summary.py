@@ -1,0 +1,245 @@
+import os
+import sys
+import json
+import pandas as pd
+import gradio as gr
+from typing import List, Tuple, Dict
+
+# Asegurar imports relativos al proyecto
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if PROJECT_ROOT not in sys.path:
+	sys.path.append(PROJECT_ROOT)
+from src.config import OPENAI_API_KEY
+from src.pipelines.rag_pipeline import RAGGraphPipeline
+from src.dashboard.library import list_uploaded_pdfs, get_file_path, UPLOADS_DIR, unique_destination_path, shutil
+
+
+# Inicializamos el pipeline usando OpenAI (puedes pasar allowed_types si quieres reglas duras)
+pipeline = RAGGraphPipeline(openai_api_key=OPENAI_API_KEY)
+
+# Carpeta de caché de análisis (resultados de secciones/alertas/RUC por documento)
+ANALYSIS_CACHE_DIR = os.path.join(PROJECT_ROOT, ".chroma", "analysis_cache")
+os.makedirs(ANALYSIS_CACHE_DIR, exist_ok=True)
+
+
+def _doc_id_for_path(pdf_path: str) -> str:
+	"""Obtiene un ID estable (md5 corto) para el archivo PDF, consistente con la indexación."""
+	try:
+		return pipeline.extractor._file_hash(pdf_path)
+	except Exception:
+		# Fallback inseguro: nombre sin extensión
+		return os.path.splitext(os.path.basename(pdf_path))[0]
+
+
+def _cache_path(doc_id: str) -> str:
+	return os.path.join(ANALYSIS_CACHE_DIR, f"{doc_id}.json")
+
+
+def _load_doc_cache(doc_id: str) -> Dict | None:
+	fp = _cache_path(doc_id)
+	if not os.path.exists(fp):
+		return None
+	try:
+		with open(fp, "r", encoding="utf-8") as f:
+			return json.load(f)
+	except Exception:
+		return None
+
+
+def _save_doc_cache(doc_id: str, payload: Dict) -> None:
+	fp = _cache_path(doc_id)
+	try:
+		with open(fp, "w", encoding="utf-8") as f:
+			json.dump(payload, f, ensure_ascii=False)
+	except Exception as e:
+		print(f"[analysis_cache] Advertencia: no se pudo escribir caché {fp}: {e}")
+
+
+def analyze_documents(selected_files: List[str]):
+	"""Ejecuta el pipeline sobre los archivos seleccionados y construye salidas para el dashboard.
+
+	Returns tuple:
+	(
+		resumen_text: str,
+		sec1_df: pd.DataFrame | None,
+		sec2_df: pd.DataFrame | None,
+		sec3_df: pd.DataFrame | None,
+		al1_df: pd.DataFrame | None,
+		al2_df: pd.DataFrame | None,
+		al3_df: pd.DataFrame | None,
+		comparison_df: pd.DataFrame | None,
+		numeric_comp_df: pd.DataFrame | None,
+	)
+	"""
+	if not selected_files:
+		return "No se seleccionaron documentos para analizar.", None, None, None, None, None, None, None, None
+
+	# Resolver rutas absolutas
+	doc_paths: Dict[str, str] = {}
+	for filename in selected_files:
+		file_path = get_file_path(filename)
+		if file_path:
+			doc_paths[filename] = file_path
+
+	if not doc_paths:
+		return "No se pudieron encontrar los archivos seleccionados.", None, None, None, None, None, None, None, None
+
+	# Intenta cargar resultados desde caché por documento
+	sections_by_doc: Dict[str, Dict] = {}
+	alerts_by_doc: Dict[str, Dict] = {}
+	ruc_by_doc: Dict[str, Dict] = {}
+
+	missing_doc_paths: Dict[str, str] = {}
+	doc_ids: Dict[str, str] = {}
+	for name, path in doc_paths.items():
+		doc_id = _doc_id_for_path(path)
+		doc_ids[name] = doc_id
+		cached = _load_doc_cache(doc_id)
+		if cached and "sections" in cached and "alerts" in cached and "ruc_check" in cached:
+			sections_by_doc[name] = cached["sections"]
+			alerts_by_doc[name] = cached["alerts"]
+			ruc_by_doc[name] = cached["ruc_check"]
+		else:
+			missing_doc_paths[name] = path
+
+	# Ejecuta pipeline solo para los documentos faltantes y guarda en caché
+	if missing_doc_paths:
+		new_results = pipeline.run(missing_doc_paths)
+		for name in missing_doc_paths.keys():
+			sec = new_results.get("sections", {}).get(name, {})
+			alr = new_results.get("alerts", {}).get(name, {})
+			rck = new_results.get("ruc_check", {}).get(name, {})
+			sections_by_doc[name] = sec
+			alerts_by_doc[name] = alr
+			ruc_by_doc[name] = rck
+			# Persistir caché
+			_save_doc_cache(doc_ids[name], {
+				"sections": sec,
+				"alerts": alr,
+				"ruc_check": rck,
+			})
+
+	# Construir comparación a partir de secciones combinadas
+	try:
+		comparison_table = pipeline.comparator.compare(sections_by_doc)
+		numeric_comparison = pipeline.comparator.compare_numeric(sections_by_doc)
+	except Exception:
+		comparison_table = None
+		numeric_comparison = None
+
+	section_tables, alert_tables = [], []
+	names = list(sections_by_doc.keys())
+
+	# Observaciones RUC
+	ruc_check = ruc_by_doc or {}
+
+	for i in range(3):
+		if i < len(names):
+			nm = names[i]
+			sec_df = pd.DataFrame(
+				sections_by_doc.get(nm, {}).items(),
+				columns=["Sección", "Contenido"]
+			)
+			al_df = pd.DataFrame(
+				[(k, "\n".join(v) if v else "OK") for k, v in alerts_by_doc.get(nm, {}).items()],
+				columns=["Sección", "Alertas"]
+			)
+
+			# Agregar fila RUC a la tabla de alertas
+			rc = ruc_check.get(nm, {}) or {}
+			ruc = rc.get("ruc", "")
+			ok = rc.get("ok", False)
+			reason = rc.get("reason") or ""
+			if ruc:
+				if ok:
+					al_df.loc[len(al_df)] = ["RUC", f"{ruc} ✅"]
+				else:
+					al_df.loc[len(al_df)] = ["RUC", f"{ruc} ❌ {reason}"]
+			else:
+				al_df.loc[len(al_df)] = ["RUC", "No detectado en el documento"]
+		else:
+			sec_df = pd.DataFrame(columns=["Sección", "Contenido"])
+			al_df = pd.DataFrame(columns=["Sección", "Alertas"])
+
+		section_tables.append(sec_df)
+		alert_tables.append(al_df)
+
+	# Texto resumen
+	obs_lines = []
+	for nm in names:
+		rc = ruc_check.get(nm, {}) or {}
+		ruc = rc.get("ruc", "")
+		ok = rc.get("ok", False)
+		reason = rc.get("reason") or ""
+		if ruc:
+			if ok:
+				obs_lines.append(f"{nm}: RUC {ruc} ✅ compatible con el objeto del contrato.")
+			else:
+				obs_lines.append(f"{nm}: RUC {ruc} ❌ no compatible. Motivo: {reason}")
+		else:
+			obs_lines.append(f"{nm}: No se detectó RUC en el documento.")
+	resumen_text = " | ".join(obs_lines) if obs_lines else "Sin observaciones de RUC."
+
+	return (
+		f"Procesados: {', '.join(names)}. {resumen_text}",
+		section_tables[0], section_tables[1], section_tables[2],
+		alert_tables[0], alert_tables[1], alert_tables[2],
+	comparison_table,
+	numeric_comparison,
+	)
+
+
+def handle_upload_and_analyze(new_file_path):
+	"""Maneja la subida del archivo y lo analiza automáticamente."""
+	if not new_file_path:
+		# Sin cambios - mantener el estado actual
+		files = list_uploaded_pdfs()
+		return (
+			gr.update(value=files),  # pdf_table
+			gr.update(value=None),   # uploader
+			gr.update(),             # resumen - mantener valor actual
+			gr.update(),             # sec1 - mantener valor actual
+			gr.update(),             # sec2 - mantener valor actual
+			gr.update(),             # sec3 - mantener valor actual
+			gr.update(),             # al1 - mantener valor actual
+			gr.update(),             # al2 - mantener valor actual
+			gr.update(),             # al3 - mantener valor actual
+			gr.update(),             # comp - mantener valor actual
+			gr.update()              # numc - mantener valor actual
+		)
+
+	# Manejar diferentes tipos de entrada de Gradio
+	if isinstance(new_file_path, list) and len(new_file_path) > 0:
+		new_file_path = new_file_path[0]
+
+	if hasattr(new_file_path, 'name'):
+		new_file_path = new_file_path.name
+
+	if not str(new_file_path).lower().endswith(".pdf"):
+		raise gr.Error("Solo se permiten archivos PDF")
+
+	# Copiar al repositorio de uploads con nombre único
+	dest_path = unique_destination_path(UPLOADS_DIR, os.path.basename(new_file_path))
+	shutil.copy2(new_file_path, dest_path)
+
+	# Actualizar la lista de archivos
+	files = list_uploaded_pdfs()
+
+	# Analizar inmediatamente el archivo subido
+	filename = os.path.basename(dest_path)
+	analysis_result = analyze_documents([filename])
+
+	# Retornar: actualizar tabla + limpiar campo de subida + resultados del análisis
+	return (
+		gr.update(value=files),  # pdf_table
+		gr.update(value=None),   # uploader
+		analysis_result[0],      # resumen
+		analysis_result[1],      # sec1
+		analysis_result[2],      # sec2
+		analysis_result[3],      # sec3
+		analysis_result[4],      # al1
+		analysis_result[5],      # al2
+		analysis_result[6],      # al3
+		analysis_result[7],      # comp
+		analysis_result[8]       # numc
+	)
