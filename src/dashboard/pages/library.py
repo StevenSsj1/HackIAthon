@@ -106,7 +106,7 @@ def handle_upload(new_file_path: str):
     try:
         filename = os.path.basename(dest_path)
         # Importación perezosa para evitar ciclos de importación
-        from src.dashboard.summary import analyze_documents
+        from src.dashboard.pages.summary import analyze_documents
         # Ejecutar análisis con el archivo recién subido (ignoramos salidas en esta página)
         _ = analyze_documents([filename])
     except Exception as e:

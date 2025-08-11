@@ -12,7 +12,7 @@ if PROJECT_ROOT not in sys.path:
 
 from src.config import OPENAI_API_KEY
 from src.pipelines.rag_pipeline import RAGGraphPipeline
-from src.dashboard.library import list_uploaded_pdfs, get_file_path, UPLOADS_DIR, unique_destination_path, shutil
+from src.dashboard.pages.library import list_uploaded_pdfs, get_file_path, UPLOADS_DIR, unique_destination_path, shutil
 
 # Inicializamos el pipeline usando OpenAI (puedes pasar allowed_types si quieres reglas duras)
 pipeline = RAGGraphPipeline(openai_api_key=OPENAI_API_KEY)

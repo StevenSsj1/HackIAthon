@@ -8,7 +8,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 if PROJECT_ROOT not in sys.path:
     sys.path.append(PROJECT_ROOT)
 
-from src.dashboard.library import list_uploaded_pdfs, get_file_path
+from src.dashboard.pages.library import list_uploaded_pdfs, get_file_path
 from src.config import OPENAI_API_KEY
 from src.pipelines.rag_pipeline import RAGGraphPipeline
 from src.agents.compare_llm import CompareNarratorAgent

@@ -2,13 +2,15 @@ import gradio as gr
 import sys
 import os
 
+from src.dashboard.pages import alignment_page, analysis_page, comparison_page, library
+
 # Aseguramos que src esté en el path (project root)
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.append(PROJECT_ROOT)
 
 # Importamos las páginas
-from src.dashboard import library, analysis_page, comparison_page, alignment_page, metrics_page
+from src.dashboard.pages import metrics_page
 
 with gr.Blocks(theme=gr.themes.Soft(), title="📄 Documentos y 📊 Análisis") as demo:
     gr.Markdown("# Dashboard de Documentos")
