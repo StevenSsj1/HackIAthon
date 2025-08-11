@@ -47,7 +47,6 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         )
         refresh_btn = gr.Button("🔄 Refrescar archivos", variant="secondary")
 
-
     # Estado del análisis
     with gr.Row():
         resumen = gr.Textbox(
@@ -301,7 +300,6 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         except Exception:
             return None
 
-
     # Eventos
     refresh_btn.click(fn=refresh_choices, inputs=None, outputs=file_selector)
     demo.load(fn=refresh_choices, inputs=None, outputs=file_selector)
@@ -359,14 +357,15 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
             section_jump, section_pages_state, current_pdf_path, total_pages_state,
             pdf_image, nav_info, thumbnail_gallery,
         ],
-
-        outputs=[resumen, sec1, al1],
-
+        show_progress="full",
+    )
 
     # Si viene ?file=nombre.pdf en la URL, analizar automáticamente ese archivo
     def _analyze_from_query(request: gr.Request):
+        # Obtener query param ?file=...
         try:
             qp = getattr(request, "query_params", {}) or {}
+            # Gradio expone starlette Request; query_params es Mapping
             fname = qp.get("file") if hasattr(qp, "get") else None
         except Exception:
             fname = None
@@ -383,11 +382,11 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                 gr.update(value=""),  # nav_info
                 "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>"  # thumbnail_gallery
             )
-            empty = gr.update()
-            return empty, empty, empty
+        return _analyze_selection(fname)
 
-
-
+    demo.load(
+        fn=_analyze_from_query,
+        inputs=None,
         outputs=[
             resumen, sec1, al1,
             section_jump, section_pages_state, current_pdf_path, total_pages_state,
@@ -489,7 +488,3 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
     - Usa Anterior/Siguiente para explorar secuencialmente
     - El resaltado se mantiene mientras tengas una sección seleccionada
     """)
-
-        outputs=[resumen, sec1, al1],
-    )
-
