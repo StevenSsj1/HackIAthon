@@ -60,7 +60,7 @@ def build_files_html() -> str:
     ]
 
     for (idx, name, size_kb, date_str, _action) in rows:
-        view_link = f"<a href='/analisis?file={name}'>👁️ Ver</a>"
+        view_link = f"<a href='/analysis?file={name}'>👁️ Ver</a>"
         # eliminar como placeholder (no implementado)
         delete_tag = "<span style='color:#aaa'>🗑️ Eliminar</span>"
         html.append(

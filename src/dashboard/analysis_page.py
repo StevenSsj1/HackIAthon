@@ -59,6 +59,16 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
     with gr.Row():
         # Panel izquierdo: Análisis y navegación (más ancho)
         with gr.Column(scale=3):
+            # Navegación por secciones - Ahora está arriba
+            gr.Markdown("### 🧭 Navegación Inteligente")
+            section_jump = gr.Dropdown(
+                label="🎯 Filtrar por sección",
+                choices=["Todas las secciones"],
+                interactive=True,
+                info="Selecciona una sección para filtrar el análisis, o 'Todas las secciones' para ver todo",
+                value="Todas las secciones"
+            )
+            
             with gr.Tabs():
                 with gr.Tab("📊 Secciones Analizadas"):
                     sec1 = gr.Dataframe(
@@ -73,16 +83,7 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                         interactive=False,
                         wrap=True
                     )
-            
-            # Navegación por secciones
-            gr.Markdown("### 🧭 Navegación Inteligente")
-            section_jump = gr.Dropdown(
-                label="🎯 Ir a sección",
-                choices=[],
-                interactive=True,
-                info="Salta directamente a la página de la sección seleccionada"
-            )
-            
+
             # Controles de navegación manual
             with gr.Row():
                 prev_btn = gr.Button("◀️ Anterior", variant="secondary", size="sm")
@@ -123,6 +124,9 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
     current_pdf_path = gr.State("")
     current_section = gr.State("")
     total_pages_state = gr.State(0)
+    # Nuevos estados para datos completos del análisis
+    full_sections_data = gr.State(pd.DataFrame())  # Datos completos de secciones
+    full_alerts_data = gr.State(pd.DataFrame())    # Datos completos de alertas
 
     # --- Helpers internos ---
     def _norm(s: str) -> str:
@@ -262,6 +266,41 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         except Exception as e:
             return f"<p style='color: #ff6b6b;'>Error generando galería: {str(e)}</p>"
 
+    def _filter_data_by_section(sections_df: pd.DataFrame, alerts_df: pd.DataFrame, selected_section: str):
+        """Filtra los DataFrames por la sección seleccionada"""
+        if not selected_section or selected_section == "Todas las secciones":
+            return sections_df, alerts_df
+            
+        # Filtrar secciones - primero intenta coincidencia exacta, luego parcial
+        if not sections_df.empty and 'Sección' in sections_df.columns:
+            # Intentar coincidencia exacta primero
+            exact_match = sections_df[sections_df['Sección'] == selected_section]
+            if not exact_match.empty:
+                filtered_sections = exact_match
+            else:
+                # Fallback a coincidencia parcial
+                filtered_sections = sections_df[sections_df['Sección'].str.contains(selected_section, case=False, na=False)]
+        else:
+            filtered_sections = sections_df
+            
+        # Filtrar alertas de manera similar
+        if not alerts_df.empty and 'Sección' in alerts_df.columns:
+            # Intentar coincidencia exacta primero
+            exact_match = alerts_df[alerts_df['Sección'] == selected_section]
+            if not exact_match.empty:
+                filtered_alerts = exact_match
+            else:
+                # Fallback a coincidencia parcial
+                filtered_alerts = alerts_df[alerts_df['Sección'].str.contains(selected_section, case=False, na=False)]
+        elif not alerts_df.empty and 'Tipo' in alerts_df.columns:
+            # Si no hay columna 'Sección', filtrar por descripción que contenga la sección
+            filtered_alerts = alerts_df[alerts_df['Tipo'].str.contains(selected_section, case=False, na=False) | 
+                                      alerts_df['Descripción'].str.contains(selected_section, case=False, na=False)]
+        else:
+            filtered_alerts = alerts_df
+            
+        return filtered_sections, filtered_alerts
+
     def _render_page(pdf_path: str, page_num: int, highlights: List[str] | None = None):
         if not pdf_path or not page_num:
             return None
@@ -311,19 +350,39 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                 gr.update(),  # resumen
                 gr.update(),  # sec1
                 gr.update(),  # al1
-                gr.update(choices=[]),  # section_jump
+                gr.update(choices=[], value="Todas las secciones"),  # section_jump
                 {},  # section_pages_state
                 "",  # current_pdf_path
                 0,   # total_pages_state
                 None,  # pdf_image
                 gr.update(value=""),  # nav_info
-                "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>"  # thumbnail_gallery
+                "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>",  # thumbnail_gallery
+                pd.DataFrame(),  # full_sections_data
+                pd.DataFrame(),  # full_alerts_data
             )
         # Analizamos con la API completa y seleccionamos sólo lo necesario
         res = analyze_documents([selection])
+        
+        # Guardar los datos completos
+        full_sections_df = res[1]  # sec1 completo
+        full_alerts_df = res[4]    # al1 completo
+        
         # Construir mapa seccion->paginas/snippets y cargar PDF
         pdf_path = get_file_path(selection)
         section_map, section_names, total_pages = _build_section_page_map(pdf_path)
+        
+        # Extraer todas las secciones del DataFrame de análisis
+        all_sections = []
+        if full_sections_df is not None and not full_sections_df.empty and 'Sección' in full_sections_df.columns:
+            all_sections = list(full_sections_df['Sección'].unique())
+        
+        # Combinar secciones del análisis con las del mapa de páginas
+        combined_sections = list(set(all_sections + section_names))
+        combined_sections.sort()
+        
+        # Preparar opciones del dropdown con "Todas las secciones" como primera opción
+        dropdown_choices = ["Todas las secciones"] + combined_sections
+        
         # Inicializar visor en página 1 (o primera relevante si existe)
         start_page = 1
         if section_names:
@@ -337,15 +396,17 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         
         return (
             res[0],            # resumen
-            res[1],            # sec1
-            res[4],            # al1
-            gr.update(choices=section_names, value=(section_names[0] if section_names else None)),
+            res[1],            # sec1 (mostrar todo inicialmente)
+            res[4],            # al1 (mostrar todo inicialmente)
+            gr.update(choices=dropdown_choices, value="Todas las secciones"),  # section_jump
             section_map,       # section_pages_state
             pdf_path,          # current_pdf_path
             total_pages,       # total_pages_state
             img,               # pdf_image
             gr.update(value=nav_text),  # nav_info
-            gallery_html       # thumbnail_gallery
+            gallery_html,      # thumbnail_gallery
+            full_sections_df,  # full_sections_data
+            full_alerts_df,    # full_alerts_data
         )
 
     # Analizar automáticamente al cambiar la selección
@@ -356,6 +417,7 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
             resumen, sec1, al1,
             section_jump, section_pages_state, current_pdf_path, total_pages_state,
             pdf_image, nav_info, thumbnail_gallery,
+            full_sections_data, full_alerts_data,
         ],
         show_progress="full",
     )
@@ -374,13 +436,15 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                 gr.update(),  # resumen
                 gr.update(),  # sec1
                 gr.update(),  # al1
-                gr.update(choices=[]),  # section_jump
+                gr.update(choices=[], value="Todas las secciones"),  # section_jump
                 {},  # section_pages_state
                 "",  # current_pdf_path
                 0,   # total_pages_state
                 None,  # pdf_image
                 gr.update(value=""),  # nav_info
-                "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>"  # thumbnail_gallery
+                "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>",  # thumbnail_gallery
+                pd.DataFrame(),  # full_sections_data
+                pd.DataFrame(),  # full_alerts_data
             )
         return _analyze_selection(fname)
 
@@ -391,27 +455,49 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
             resumen, sec1, al1,
             section_jump, section_pages_state, current_pdf_path, total_pages_state,
             pdf_image, nav_info, thumbnail_gallery,
+            full_sections_data, full_alerts_data,
         ],
     )
 
     # --- Navegación por sección ---
-    def go_to_section(section: str, section_map: Dict[str, Dict[int, List[str]]], pdf_path: str, total_pages: int):
-        if not section or not pdf_path:
-            return None, "Selecciona un documento", gr.update()
+    def filter_by_section(selected_section: str, full_sections_df: pd.DataFrame, full_alerts_df: pd.DataFrame):
+        """Filtra las pestañas de análisis según la sección seleccionada"""
+        filtered_sections, filtered_alerts = _filter_data_by_section(full_sections_df, full_alerts_df, selected_section)
+        return filtered_sections, filtered_alerts
+    
+    def go_to_section(section: str, section_map: Dict[str, Dict[int, List[str]]], pdf_path: str, total_pages: int, full_sections_df: pd.DataFrame, full_alerts_df: pd.DataFrame):
+        if not pdf_path:
+            return None, "Selecciona un documento", gr.update(), gr.update(), gr.update()
+        
+        # Filtrar datos por sección
+        filtered_sections, filtered_alerts = _filter_data_by_section(full_sections_df, full_alerts_df, section)
+        
+        # Si es "Todas las secciones" o no hay sección específica, no navegar a página específica
+        if not section or section == "Todas las secciones":
+            nav_text = f"📄 Mostrando todas las secciones del documento"
+            gallery_html = _create_thumbnail_gallery(pdf_path, 1)
+            img = _render_page(pdf_path, 1, [])
+            return img, nav_text, gallery_html, filtered_sections, filtered_alerts
+            
+        # Navegación específica por sección
         pages = sorted(section_map.get(section, {}).keys())
         if not pages:
-            return None, f"Sección '{section}' sin páginas detectadas", gr.update()
+            nav_text = f"Sección '{section}' sin páginas detectadas"
+            gallery_html = _create_thumbnail_gallery(pdf_path, 1)
+            img = _render_page(pdf_path, 1, [])
+            return img, nav_text, gallery_html, filtered_sections, filtered_alerts
+            
         page = int(pages[0])
         highlights = section_map.get(section, {}).get(page, [])
         img = _render_page(pdf_path, page, highlights)
         nav_text = f"📄 Página {page}/{total_pages} | Sección: {section} | {len(highlights)} fragmentos resaltados"
         gallery_html = _create_thumbnail_gallery(pdf_path, page)
-        return img, nav_text, gallery_html
+        return img, nav_text, gallery_html, filtered_sections, filtered_alerts
 
     section_jump.change(
         fn=go_to_section,
-        inputs=[section_jump, section_pages_state, current_pdf_path, total_pages_state],
-        outputs=[pdf_image, nav_info, thumbnail_gallery],
+        inputs=[section_jump, section_pages_state, current_pdf_path, total_pages_state, full_sections_data, full_alerts_data],
+        outputs=[pdf_image, nav_info, thumbnail_gallery, sec1, al1],
     )
 
     # --- Navegación manual ---
@@ -473,18 +559,24 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
     ---
     ### 💡 Cómo usar este análisis:
     
-    **🎯 Navegación por secciones:**
-    - Usa "Ir a sección" para saltar directamente al contenido relevante
+    **🧭 Navegación Inteligente:**
+    - Usa "Filtrar por sección" para ver solo el contenido de una sección específica
+    - Selecciona "Todas las secciones" para ver el análisis completo
+    - El filtro afecta tanto las "Secciones Analizadas" como "Alertas y Validaciones"
+    - Al seleccionar una sección específica, automáticamente navega a su página en el PDF
+    
+    **🎯 Navegación por páginas:**
     - Los fragmentos importantes se resaltan automáticamente en amarillo
     - La galería muestra todas las páginas con la página actual destacada
+    - Usa Anterior/Siguiente para explorar secuencialmente
     
-    **📊 Análisis automático:**
-    - **Secciones:** Contenido extraído automáticamente (garantías, multas, plazos, etc.)
-    - **Alertas:** Problemas detectados como secciones vacías o incompletas
-    - **Validación RUC:** Verificación automática contra el SRI de Ecuador
+    **📊 Análisis filtrado:**
+    - **Secciones:** Muestra solo el contenido de la sección seleccionada
+    - **Alertas:** Filtra problemas específicos de la sección elegida
+    - **Validación RUC:** Verificación automática contra el SRI de Ecuador (siempre visible)
     
     **🔍 Tips de navegación:**
     - Haz click en los thumbnails para copiar el número de página
-    - Usa Anterior/Siguiente para explorar secuencialmente
-    - El resaltado se mantiene mientras tengas una sección seleccionada
+    - El resaltado se mantiene mientras tengas una sección específica seleccionada
+    - Cambia entre secciones para comparar diferentes partes del documento
     """)
