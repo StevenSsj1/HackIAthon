@@ -56,38 +56,48 @@ def _save_doc_cache(doc_id: str, payload: Dict) -> None:
 
 
 # --- formateador de alertas (acepta lista[str] o lista[dict]) ---
-def _format_alert_items(items) -> str:
+def _format_alert_items(items, *, bullet=True, extra_blank_line=True) -> str:
     """
     items puede ser:
       - None / []                       -> "OK"
-      - lista[str]                      -> une por saltos de línea
-      - lista[dict] (VerifyAgent nuevo) -> formatea cada hallazgo
+      - lista[str]
+      - lista[dict] con claves: tipo, descripcion, evidencia, recomendacion, severidad
     """
     if not items:
         return "OK"
 
-    out_lines = []
+    lines = []
+    prefix = "• " if bullet else ""
+
     for it in items:
         if isinstance(it, str):
-            out_lines.append(it.strip())
-        elif isinstance(it, dict):
+            s = it.strip()
+            if s:
+                lines.append(prefix + s)
+            continue
+
+        if isinstance(it, dict):
             tipo = (it.get("tipo") or "hallazgo").strip()
             desc = (it.get("descripcion") or "").strip()
             evid = (it.get("evidencia") or "").strip()
             sev  = (it.get("severidad") or "-").strip()
             rec  = (it.get("recomendacion") or "").strip()
 
-            line = f"[{sev}] {tipo}: {desc}"
+            chunk = f"{prefix}[{sev}] {tipo}: {desc}"
             if evid:
-                line += f" | evidencia: {evid}"
+                chunk += f"\n   evidencia: {evid}"
             if rec:
-                line += f" | rec: {rec}"
-            out_lines.append(line)
-        else:
-            out_lines.append(str(it))
-    # filtra vacíos por si acaso
-    out_lines = [l for l in out_lines if l]
-    return "\n".join(out_lines) if out_lines else "OK"
+                chunk += f"\n   rec: {rec}"
+            lines.append(chunk)
+            continue
+
+        s = str(it).strip()
+        if s:
+            lines.append(prefix + s)
+
+    # separador entre hallazgos
+    sep = "\n\n" if extra_blank_line else "\n"
+    return sep.join(lines) if lines else "OK"
 
 
 def analyze_documents(selected_files: List[str]):
