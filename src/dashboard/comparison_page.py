@@ -19,114 +19,87 @@ def _get_pdf_names() -> List[str]:
 def refresh_choices():
     return gr.update(choices=_get_pdf_names())
 
-def _build_compare_plots(numeric_df: pd.DataFrame) -> Dict[str, plt.Figure | None]:
-    imgs = {"presupuesto":None, "plazo":None, "garantia":None}
-    if numeric_df is None or numeric_df.empty:
-        return imgs
+def _empty_fig(title: str):
+    fig = plt.figure()
+    plt.title(title)
+    plt.text(0.5, 0.5, "Sin datos suficientes", ha="center", va="center")
+    plt.axis("off")
+    return fig
 
-    for c in ["documento","presupuesto_usd","plazo_dias","garantia_pct"]:
+def _bar_if_possible(x, y, title: str):
+    try:
+        fig = plt.figure()
+        plt.bar(x, y)
+        plt.title(title)
+        plt.xticks(rotation=20, ha="right")
+        return fig
+    except Exception:
+        return _empty_fig(title)
+
+def _scatter_if_possible(x, y, size=None, title: str = ""):
+    try:
+        fig = plt.figure()
+        if size is not None:
+            plt.scatter(x, y, s=size)
+        else:
+            plt.scatter(x, y)
+        plt.title(title or "Gráfico")
+        plt.xlabel("Presupuesto (USD)")
+        plt.ylabel("Plazo (días)")
+        plt.xticks(rotation=20, ha="right")
+        return fig
+    except Exception:
+        return _empty_fig(title or "Gráfico")
+
+def _build_compare_plots(numeric_df: pd.DataFrame, risk_df: pd.DataFrame) -> Dict[str, plt.Figure | None]:
+    out = {"presupuesto":None, "plazo":None, "garantia":None,
+           "scatter_precio_plazo":None, "riesgos_total":None}
+
+    if numeric_df is None or numeric_df.empty:
+        return {k: _empty_fig(k) for k in out.keys()}
+
+    # Garantiza columnas
+    for c in ["documento","presupuesto_usd","plazo_dias","garantia_pct","anticipo_pct"]:
         if c not in numeric_df.columns:
             numeric_df[c] = pd.NA
-
-    # Presupuesto
-    fig1 = plt.figure()
-    plt.bar(numeric_df["documento"], numeric_df["presupuesto_usd"])
-    plt.title("Presupuesto (USD)")
-    plt.xticks(rotation=20, ha="right")
-    imgs["presupuesto"] = fig1
-
-    # Plazo
-    fig2 = plt.figure()
-    plt.bar(numeric_df["documento"], numeric_df["plazo_dias"])
-    plt.title("Plazo (días)")
-    plt.xticks(rotation=20, ha="right")
-    imgs["plazo"] = fig2
-
-    # Garantía
-    fig3 = plt.figure()
-    plt.bar(numeric_df["documento"], numeric_df["garantia_pct"])
-    plt.title("Garantía (%)")
-    plt.xticks(rotation=20, ha="right")
-    imgs["garantia"] = fig3
-
-    return imgs
-
-def _rank_offers(numeric_df: pd.DataFrame, w_price=0.45, w_time=0.35, w_guarantee=0.20) -> pd.DataFrame:
-    if numeric_df is None or numeric_df.empty:
-        return pd.DataFrame()
     df = numeric_df.copy()
-    for col in ["presupuesto_usd","plazo_dias","garantia_pct"]:
-        if col not in df.columns:
-            df[col] = pd.NA
-        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    if df["presupuesto_usd"].notna().any():
-        m, M = df["presupuesto_usd"].min(), df["presupuesto_usd"].max()
-        df["presupuesto_usd_norm"] = (M - df["presupuesto_usd"])/(M - m) if (M is not None and m is not None and M>m) else 1.0
-    else:
-        df["presupuesto_usd_norm"] = 0.5
+    out["presupuesto"] = _bar_if_possible(df["documento"], df["presupuesto_usd"], "Presupuesto (USD)")
+    out["plazo"]       = _bar_if_possible(df["documento"], df["plazo_dias"], "Plazo (días)")
+    out["garantia"]    = _bar_if_possible(df["documento"], df["garantia_pct"], "Garantía (%)")
 
-    if df["plazo_dias"].notna().any():
-        m, M = df["plazo_dias"].min(), df["plazo_dias"].max()
-        df["plazo_dias_norm"] = (M - df["plazo_dias"])/(M - m) if (M is not None and m is not None and M>m) else 1.0
-    else:
-        df["plazo_dias_norm"] = 0.5
-
-    if df["garantia_pct"].notna().any():
-        m, M = df["garantia_pct"].min(), df["garantia_pct"].max()
-        df["garantia_pct_norm"] = (df["garantia_pct"] - m)/(M - m) if (M is not None and m is not None and M>m) else 1.0
-    else:
-        df["garantia_pct_norm"] = 0.5
-
-    df["score"] = (
-        w_price*df["presupuesto_usd_norm"] +
-        w_time*df["plazo_dias_norm"] +
-        w_guarantee*df["garantia_pct_norm"]
-    )
-    ranked = df.sort_values("score", ascending=False).reset_index(drop=True)
-    return ranked[["documento","presupuesto_usd","plazo_dias","garantia_pct","score"]]
-
-def _make_narrative(numeric_df: pd.DataFrame, ranked_df: pd.DataFrame) -> str:
-    if numeric_df is None or numeric_df.empty:
-        return "No hay datos numéricos para comparar."
-    top = ranked_df.iloc[0] if not ranked_df.empty else None
-    lines = []
-    lines.append("Comparación entre oferentes (resumen):")
-    if top is not None:
-        lines.append(f"- Mejor puntaje: **{top['documento']}** (score {round(top['score'],3)}).")
+    # Scatter precio vs plazo (tamaño ~ garantía o anticipo)
     try:
-        cheapest = numeric_df.sort_values("presupuesto_usd").iloc[0]
-        lines.append(f"- Menor presupuesto: **{cheapest['documento']}** (≈ {cheapest['presupuesto_usd']}).")
+        s = (df["garantia_pct"].fillna(0) * 8)  # tamaño base
+        out["scatter_precio_plazo"] = _scatter_if_possible(df["presupuesto_usd"], df["plazo_dias"], size=s, title="Precio vs Plazo (tamaño∝Garantía)")
+        plt.xlabel("Presupuesto (USD)"); plt.ylabel("Plazo (días)")
     except Exception:
-        pass
-    try:
-        fastest = numeric_df.sort_values("plazo_dias").iloc[0]
-        lines.append(f"- Menor plazo: **{fastest['documento']}** (≈ {fastest['plazo_dias']} días).")
-    except Exception:
-        pass
-    try:
-        strongest = numeric_df.sort_values("garantia_pct", ascending=False).iloc[0]
-        lines.append(f"- Mayor garantía: **{strongest['documento']}** (≈ {strongest['garantia_pct']}%).")
-    except Exception:
-        pass
-    lines.append("Considera validar requisitos técnicos y legales específicos antes de decidir.")
-    return "\n".join(lines)
+        out["scatter_precio_plazo"] = _empty_fig("Precio vs Plazo")
+
+    # Barras riesgos totales
+    if risk_df is None or risk_df.empty:
+        out["riesgos_total"] = _empty_fig("Riesgos totales")
+    else:
+        try:
+            out["riesgos_total"] = _bar_if_possible(risk_df["documento"], risk_df["total_hallazgos"], "Riesgos totales por documento")
+        except Exception:
+            out["riesgos_total"] = _empty_fig("Riesgos totales")
+
+    return out
 
 _PIPELINE = None
 def _get_pipeline():
     global _PIPELINE
     if _PIPELINE is None:
-        # compare_with_llm=False (rápido)
-        _PIPELINE = RAGGraphPipeline(openai_api_key=OPENAI_API_KEY, compare_with_llm=False)
+        _PIPELINE = RAGGraphPipeline(openai_api_key=OPENAI_API_KEY)
     return _PIPELINE
 
 def run_comparison(selected_files: List[str]):
     names = selected_files or []
     if not names:
         empty = pd.DataFrame()
-        return ("Selecciona al menos un archivo.", empty, empty, empty, "", None, None, None)
+        return ("Selecciona al menos un archivo.", empty, empty, empty, empty, "", None, None, None, None)
 
-    # Mapear a rutas
     doc_paths = {}
     for nm in names:
         p = get_file_path(nm)
@@ -136,28 +109,46 @@ def run_comparison(selected_files: List[str]):
     pipe = _get_pipeline()
     results = pipe.run(doc_paths)
 
-    comp_df = results.get("comparison_table", pd.DataFrame())
-    num_df  = results.get("numeric_comparison", pd.DataFrame())
+    comp_df = results.get("comparison_table", pd.DataFrame())              # secciones texto
+    num_df  = results.get("numeric_comparison", pd.DataFrame())            # ahora con columnas extra
+    alerts  = results.get("alerts", {})                                    # dict por doc -> seccion -> [findings]
 
-    ranked = _rank_offers(num_df)
-    narrative = _make_narrative(num_df, ranked)
+    # DF de riesgos
+    risk_df = pipe.comparator.build_risk_df(alerts)
 
-    figs = _build_compare_plots(num_df)
+    # Ranking (mantenemos el simple con num_df)
+    ranked = pipe.comparator.rank_offers(num_df)
+
+    # Narrativa mejorada con LLM usando ambos DFs
+    try:
+        from src.agents.compare_llm import CompareNarratorAgent
+        narrator = CompareNarratorAgent(api_key=OPENAI_API_KEY)
+        # pasamos SOLO el “objeto del contrato” por doc
+        sections_lite = {}
+        for doc, secs in (results.get("sections") or {}).items():
+            obj = (secs.get("objeto del contrato","") or "")[:700]
+            sections_lite[doc] = {"objeto del contrato": obj}
+        narrative = narrator.summarize(num_df, risk_df, sections_lite)
+    except Exception as e:
+        narrative = f"(Narrativa no disponible: {e})"
+
+    figs = _build_compare_plots(num_df, risk_df)
 
     return (
         f"Comparados: {', '.join(names)}",
         comp_df,
         num_df,
+        risk_df,
         ranked,
         narrative,
         figs["presupuesto"],
         figs["plazo"],
         figs["garantia"],
+        figs["scatter_precio_plazo"],
     )
 
 with gr.Blocks() as demo:
     gr.Markdown("## 🧮 Comparación de Oferentes (multi-documento)")
-    gr.Markdown("Selecciona uno o más PDF ya subidos.")
 
     with gr.Row():
         file_selector = gr.Dropdown(
@@ -173,15 +164,17 @@ with gr.Blocks() as demo:
 
     with gr.Tabs():
         with gr.Tab("Comparación (texto)"):
-            comp = gr.Dataframe(label="Tabla comparativa (secciones)", interactive=False)
-            numc = gr.Dataframe(label="Comparación numérica normalizada", interactive=False)
+            comp = gr.Dataframe(label="Tabla comparativa (secciones)", interactive=False, wrap=True)
+            numc = gr.Dataframe(label="Comparación numérica", interactive=False)
+            riskc = gr.Dataframe(label="Comparación de riesgos (conteos)", interactive=False)
             ranking = gr.Dataframe(label="Ranking de oferentes", interactive=False)
-            narrative = gr.Textbox(label="Resumen comparativo", lines=8)
+            narrative = gr.Textbox(label="Resumen comparativo", lines=10)
 
         with gr.Tab("Gráficos"):
             pres_plot = gr.Plot(label="Presupuesto (USD)")
             plazo_plot = gr.Plot(label="Plazo (días)")
             gar_plot = gr.Plot(label="Garantía (%)")
+            sp_plot = gr.Plot(label="Precio vs Plazo (tamaño∝Garantía)")
 
     refresh_btn.click(fn=refresh_choices, inputs=None, outputs=file_selector)
     demo.load(fn=refresh_choices, inputs=None, outputs=file_selector)
@@ -189,6 +182,6 @@ with gr.Blocks() as demo:
     run_btn.click(
         fn=run_comparison,
         inputs=[file_selector],
-        outputs=[status, comp, numc, ranking, narrative, pres_plot, plazo_plot, gar_plot],
+        outputs=[status, comp, numc, riskc, ranking, narrative, pres_plot, plazo_plot, gar_plot, sp_plot],
         show_progress="full",
     )

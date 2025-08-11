@@ -12,7 +12,7 @@ from src.dashboard import library, analysis_page, comparison_page
 
 with gr.Blocks(theme=gr.themes.Soft(), title="📄 Documentos y 📊 Análisis") as demo:
     gr.Markdown("# Dashboard de Documentos")
-    gr.Markdown("Navega entre páginas: **/** (principal), **/analisis** y **/comparacion**")
+    gr.Markdown("Navega entre páginas: **/Home** (principal), **/Analysis** y **/Comparison**")
 
     # Página principal: Subida y listado
     library.demo.render()
