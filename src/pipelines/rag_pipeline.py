@@ -7,14 +7,24 @@ from src.utils.openai_llm import OpenAIProvider
 from src.agents.ruc_agent import RUCComplianceAgent  # versión HTTP
 
 class RAGGraphPipeline:
-    def __init__(self, openai_api_key=None, use_llm_for_verify=False, allowed_types=None, http_timeout: int = 15):
+    def __init__(
+        self,
+        openai_api_key=None,
+        use_llm_for_verify=False,
+        allowed_types=None,
+        http_timeout: int = 15,
+        compare_with_llm: bool = True,    # <-- NUEVO
+    ):
         # Agentes
-        self.extractor     = ExtractorAgent(api_key=openai_api_key,persist_dir=".chroma")
+        self.extractor     = ExtractorAgent(api_key=openai_api_key, persist_dir=".chroma")
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
         self.comparator    = ComparatorAgent()
         self.ruc_agent     = RUCComplianceAgent(allowed_types=set(allowed_types or []), http_timeout=http_timeout)
+
+        # Flag para narrativa con LLM en compare()
+        self.compare_with_llm = compare_with_llm
 
         # Definición del grafo
         self.graph = StateGraph(dict, name="MAS-RAG-Pipeline")
@@ -41,30 +51,23 @@ class RAGGraphPipeline:
             for name, path in state["doc_paths"].items()
         }
 
-        # 2) Indexar/cargar VectorStore por archivo (rápido, cacheado) y exponer metadata
+        # Indexado/cache y metadatos
         chunks_by_doc = {}
         index_info_by_doc = {}
         doc_ids = {}
 
         for name, path in state["doc_paths"].items():
-            # build_vectorstore NO re-embebea si ya existe (rápido)
             _ = self.extractor.build_vectorstore(path)
-
-            # Chunks con metadata enriquecida, ya extraídos del índice (SIN re-chunkear)
             chunks = self.extractor.get_indexed_chunks(path)
             chunks_by_doc[name] = chunks
-
-            # Info del índice (por si otro nodo quiere reabrir Chroma)
             index_info_by_doc[name] = self.extractor.get_collection_info(path)
-
-            # Doc_id (md5 del archivo), útil para trazabilidad/filtros
             if chunks:
                 doc_ids[name] = chunks[0].metadata.get("doc_id")
 
-        state["texts"]      = texts
-        state["chunks"]     = chunks_by_doc       # <- listo para tu SectionLLMAgent cuando lo necesites
-        state["indexes"]    = index_info_by_doc   # <- {name: {"collection_name","persist_dir"}}
-        state["doc_ids"]    = doc_ids
+        state["texts"]   = texts
+        state["chunks"]  = chunks_by_doc
+        state["indexes"] = index_info_by_doc
+        state["doc_ids"] = doc_ids
         return state
 
     def section(self, state):
@@ -76,16 +79,13 @@ class RAGGraphPipeline:
             sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever, render_mode="summary")
             out = sec_agent.classify_sections(text, chunks=state["chunks"].get(name))
 
-            # soporta ambas formas (por si no activas clean/summary)
             if isinstance(out, dict) and "sections_raw" in out:
                 sections_per_doc_raw[name] = out["sections_raw"]
                 sections_per_doc_clean[name] = out.get("sections_clean", out["sections_raw"])
             else:
-                # compat: si devolviera solo dict de secciones
                 sections_per_doc_raw[name] = out
                 sections_per_doc_clean[name] = out
 
-        # usa 'clean' para UI / verify; conserva raw para auditoría
         state["sections_raw"] = sections_per_doc_raw
         state["sections"]     = sections_per_doc_clean
         return state
@@ -118,8 +118,28 @@ class RAGGraphPipeline:
         return state
 
     def compare(self, state):
-        state["comparison_table"]    = self.comparator.compare(state["sections"])
-        state["numeric_comparison"]  = self.comparator.compare_numeric(state["sections"])
+        wide_df = self.comparator.compare(state["sections"])
+        num_df  = self.comparator.compare_numeric(state["sections"])
+        ranked  = self.comparator.rank_offers(num_df)
+
+        narrative = ""
+        if self.compare_with_llm:
+            # Solo si el flag está habilitado generamos narrativa con LLM
+            from src.agents.compare_llm import CompareNarratorAgent
+            narrator = CompareNarratorAgent(api_key=self.openai_llm.api_key)
+
+            # sections_lite: solo “objeto del contrato” (corto)
+            sections_lite = {}
+            for doc, secs in state["sections"].items():
+                obj = (secs.get("objeto del contrato","") or "")[:700]
+                sections_lite[doc] = {"objeto del contrato": obj}
+
+            narrative = narrator.summarize(num_df, sections_lite)
+
+        state["comparison_table"]     = wide_df
+        state["numeric_comparison"]   = num_df
+        state["ranking"]              = ranked
+        state["comparison_narrative"] = narrative
         return state
 
     def run(self, doc_paths):

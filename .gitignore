@@ -12,3 +12,7 @@ src/utils/__pycache__/gemini_llm.cpython-313.pyc
 *.pyc
 .venv/
 venv/
+
+/data/uploads
+/src/__pycache__
+
