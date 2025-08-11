@@ -1,11 +1,11 @@
 import gradio as gr
 import pandas as pd
-from typing import List, Dict, Tuple
+from typing import List, Dict
 
 from src.dashboard.pages.summary import analyze_documents
 from src.dashboard.pages.library import get_file_path
 from src.dashboard.pages.summary import analyze_documents
-from src.dashboard.pages.library import list_uploaded_pdfs, get_file_path
+from src.dashboard.pages.library import get_file_path
 from src.dashboard.pages.modules.visualization_pdf import PDFViewer
 from src.dashboard.pages.modules.navigation_section import SectionNavigator
 from src.dashboard.pages.modules.filter import DataFilter

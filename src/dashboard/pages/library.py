@@ -1,7 +1,7 @@
 import os
 import sys
 import shutil
-from typing import List, Tuple
+from typing import List
 
 import gradio as gr
 

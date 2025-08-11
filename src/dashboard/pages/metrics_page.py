@@ -1,6 +1,5 @@
-# src/dashboard/metrics_page.py
-import os, sys, io, tempfile
-from typing import List, Dict, Tuple
+import os, sys, tempfile
+from typing import List
 import gradio as gr
 import pandas as pd
 import numpy as np

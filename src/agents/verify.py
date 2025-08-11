@@ -1,5 +1,4 @@
 import json
-import re
 
 class VerifyAgent:
     def __init__(self, min_length=30, llm=None):
