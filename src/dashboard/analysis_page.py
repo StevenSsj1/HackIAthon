@@ -63,7 +63,7 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
             gr.Markdown("### 🧭 Navegación Inteligente")
             section_jump = gr.Dropdown(
                 label="🎯 Filtrar por sección",
-                choices=[],
+                choices=["Todas las secciones"],
                 interactive=True,
                 info="Selecciona una sección para filtrar el análisis, o 'Todas las secciones' para ver todo",
                 value="Todas las secciones"
@@ -271,15 +271,27 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         if not selected_section or selected_section == "Todas las secciones":
             return sections_df, alerts_df
             
-        # Filtrar secciones
+        # Filtrar secciones - primero intenta coincidencia exacta, luego parcial
         if not sections_df.empty and 'Sección' in sections_df.columns:
-            filtered_sections = sections_df[sections_df['Sección'].str.contains(selected_section, case=False, na=False)]
+            # Intentar coincidencia exacta primero
+            exact_match = sections_df[sections_df['Sección'] == selected_section]
+            if not exact_match.empty:
+                filtered_sections = exact_match
+            else:
+                # Fallback a coincidencia parcial
+                filtered_sections = sections_df[sections_df['Sección'].str.contains(selected_section, case=False, na=False)]
         else:
             filtered_sections = sections_df
             
-        # Filtrar alertas
+        # Filtrar alertas de manera similar
         if not alerts_df.empty and 'Sección' in alerts_df.columns:
-            filtered_alerts = alerts_df[alerts_df['Sección'].str.contains(selected_section, case=False, na=False)]
+            # Intentar coincidencia exacta primero
+            exact_match = alerts_df[alerts_df['Sección'] == selected_section]
+            if not exact_match.empty:
+                filtered_alerts = exact_match
+            else:
+                # Fallback a coincidencia parcial
+                filtered_alerts = alerts_df[alerts_df['Sección'].str.contains(selected_section, case=False, na=False)]
         elif not alerts_df.empty and 'Tipo' in alerts_df.columns:
             # Si no hay columna 'Sección', filtrar por descripción que contenga la sección
             filtered_alerts = alerts_df[alerts_df['Tipo'].str.contains(selected_section, case=False, na=False) | 
@@ -359,8 +371,17 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
         pdf_path = get_file_path(selection)
         section_map, section_names, total_pages = _build_section_page_map(pdf_path)
         
+        # Extraer todas las secciones del DataFrame de análisis
+        all_sections = []
+        if full_sections_df is not None and not full_sections_df.empty and 'Sección' in full_sections_df.columns:
+            all_sections = list(full_sections_df['Sección'].unique())
+        
+        # Combinar secciones del análisis con las del mapa de páginas
+        combined_sections = list(set(all_sections + section_names))
+        combined_sections.sort()
+        
         # Preparar opciones del dropdown con "Todas las secciones" como primera opción
-        dropdown_choices = ["Todas las secciones"] + section_names
+        dropdown_choices = ["Todas las secciones"] + combined_sections
         
         # Inicializar visor en página 1 (o primera relevante si existe)
         start_page = 1
