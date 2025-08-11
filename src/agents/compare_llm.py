@@ -5,29 +5,76 @@ from langchain_openai import ChatOpenAI
 
 class CompareNarratorAgent:
     """
-    - Usa SOLO columnas numéricas + un extracto del OBJETO DEL CONTRATO (máx 400-600 chars).
-    - Cachea por hash del contenido para no volver a llamar al LLM si nada cambió.
+    Resume comparativo usando:
+    - DF numérico (presupuesto, plazo, garantía, anticipo, multa, penalización)
+    - DF de riesgos (totales, por tipo y severidad)
+    - Extracto de “objeto del contrato”
+    Cachea por hash del payload (orden estable por documento).
     """
     def __init__(self, api_key: str, model_name: str = "gpt-4o-mini", temperature: float = 0.0):
         self.llm = ChatOpenAI(model=model_name, api_key=api_key, temperature=temperature)
         self._cache: Dict[str, str] = {}
 
-    def _build_payload(self, numeric_df: pd.DataFrame, sections_by_doc: Dict[str, Dict[str,str]]):
-        # Solo lo necesario para el hash y para el prompt
-        num_min = numeric_df[["documento","presupuesto_usd","plazo_dias","garantia_pct"]].copy()
-        # redondea para estabilidad del hash
-        for c in ["presupuesto_usd","plazo_dias","garantia_pct"]:
-            if c in num_min.columns:
-                num_min[c] = pd.to_numeric(num_min[c], errors="coerce").round(2)
+    def _build_payload(
+        self,
+        numeric_df: pd.DataFrame | None,
+        risk_df: pd.DataFrame | None,
+        sections_by_doc: Dict[str, Dict[str,str]] | None
+    ):
+        # --- numérico (selección robusta y orden estable) ---
+        num_cols_all = [
+            "documento","presupuesto_usd","plazo_dias","garantia_pct",
+            "anticipo_pct","multa_dia_pct","penal_tec_max_pct"
+        ]
+        if isinstance(numeric_df, pd.DataFrame) and not numeric_df.empty:
+            keep = [c for c in num_cols_all if c in numeric_df.columns]
+            num_min = numeric_df[keep].copy()
+        else:
+            num_min = pd.DataFrame(columns=num_cols_all)
 
-        # corta objeto del contrato a 600 chars
+        # Asegura todas las columnas (faltantes como NaN)
+        for c in num_cols_all:
+            if c not in num_min.columns:
+                num_min[c] = pd.NA
+
+        # Tipos numéricos y redondeo; orden estable
+        for c in num_cols_all:
+            if c != "documento":
+                num_min[c] = pd.to_numeric(num_min[c], errors="coerce").round(3)
+        if "documento" in num_min.columns:
+            num_min["documento"] = num_min["documento"].astype(str)
+            num_min = num_min.sort_values("documento")
+
+        # --- riesgos (selección robusta y orden estable) ---
+        risk_cols_all = [
+            "documento","total_hallazgos","sev_baja","sev_media","sev_alta",
+            "legal","ambiguedad","contradiccion","clausula_problematica","vacio","otro"
+        ]
+        if isinstance(risk_df, pd.DataFrame) and not risk_df.empty:
+            keep_r = [c for c in risk_cols_all if c in risk_df.columns]
+            risk_min = risk_df[keep_r].copy()
+        else:
+            risk_min = pd.DataFrame(columns=risk_cols_all)
+
+        for c in risk_cols_all:
+            if c not in risk_min.columns:
+                risk_min[c] = pd.NA
+        if "documento" in risk_min.columns:
+            risk_min["documento"] = risk_min["documento"].astype(str)
+            risk_min = risk_min.sort_values("documento")
+
+        # --- objetos (recorte y orden estable) ---
         objs = {}
-        for doc, secs in sections_by_doc.items():
-            obj = (secs.get("objeto del contrato", "") or "")
-            objs[doc] = obj[:600]
+        for doc in (num_min["documento"].dropna().astype(str).tolist()
+                    if "documento" in num_min.columns else []):
+            txt = ""
+            if sections_by_doc and doc in sections_by_doc:
+                txt = (sections_by_doc[doc].get("objeto del contrato", "") or "")
+            objs[doc] = txt[:600]
 
         return {
             "num": num_min.to_dict(orient="records"),
+            "risk": risk_min.to_dict(orient="records"),
             "obj": objs,
         }
 
@@ -35,32 +82,62 @@ class CompareNarratorAgent:
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
-    def summarize(self, numeric_df: pd.DataFrame, sections_by_doc: Dict[str, Dict[str,str]]) -> str:
-        payload = self._build_payload(numeric_df, sections_by_doc)
+    def summarize(
+        self,
+        numeric_df: pd.DataFrame | None,
+        risk_df: pd.DataFrame | None,
+        sections_by_doc: Dict[str, Dict[str,str]] | None
+    ) -> str:
+        payload = self._build_payload(numeric_df, risk_df, sections_by_doc)
         key = self._cache_key(payload)
         if key in self._cache:
             return self._cache[key]
 
-        # Construye el contexto compacto
-        lines = []
-        for row in payload["num"]:
-            doc = row["documento"]
-            pres  = row.get("presupuesto_usd", "NA")
-            plazo = row.get("plazo_dias", "NA")
-            gar   = row.get("garantia_pct", "NA")
-            obj   = payload["obj"].get(doc, "")
-            lines.append(f"- {doc}: presupuesto≈{pres}, plazo≈{plazo} días, garantía≈{gar}%. Objeto: {obj}")
+        # Mapa rápido de riesgos por documento
+        doc2risk = {r.get("documento",""): r for r in (payload["risk"] or [])}
 
-        ctx = "\n".join(lines)
+        # Bloque numérico
+        num_lines = []
+        for r in (payload["num"] or []):
+            d = r.get("documento","?")
+            num_lines.append(
+                f"- {d}: presupuesto≈{r.get('presupuesto_usd','NA')}, "
+                f"plazo≈{r.get('plazo_dias','NA')} días, garantía≈{r.get('garantia_pct','NA')}%, "
+                f"anticipo≈{r.get('anticipo_pct','NA')}%, multa_día≈{r.get('multa_dia_pct','NA')}%, "
+                f"penal.tec.≈{r.get('penal_tec_max_pct','NA')}%"
+            )
+        num_lines = "\n".join(num_lines)
+
+        # Bloque riesgos
+        risk_lines = []
+        for d, r in doc2risk.items():
+            risk_lines.append(
+                f"- {d}: total={r.get('total_hallazgos',0)}, "
+                f"alta={r.get('sev_alta',0)}, media={r.get('sev_media',0)}, baja={r.get('sev_baja',0)}; "
+                f"tipos(lg={r.get('legal',0)}, amb={r.get('ambiguedad',0)}, cont={r.get('contradiccion',0)}, "
+                f"clau={r.get('clausula_problematica',0)}, vac={r.get('vacio',0)})"
+            )
+        risk_lines = "\n".join(risk_lines) or "- (sin hallazgos reportados)"
+
+        # Bloque objeto
+        obj_lines = "\n".join(f"- {doc}: {txt}" for doc, txt in (payload["obj"] or {}).items())
+
         prompt = (
-            "Eres analista de licitaciones. Con base en los datos (presupuesto, plazo, garantía) "
-            "y el objeto del contrato, redacta un RESUMEN comparativo entre oferentes. "
-            "Indica quién presenta mejor relación valor/tiempo/garantía, riesgos y diferencias relevantes. "
-            "Máx 8–10 líneas. No inventes valores.\n\n"
-            f"DATOS:\n{ctx}\n\nResumen:"
+            "Eres analista de licitaciones. Con base en LOS DOS BLOQUES DE DATOS y los objetos de contrato, "
+            "redacta un RESUMEN comparativo de 8–10 líneas:\n"
+            "1) ¿Quién ofrece mejor relación presupuesto/plazo/garantía y condiciones (anticipo, multa diaria, penalización técnica)?\n"
+            "2) ¿Quién presenta MENOS riesgos (pondera severidades)?\n"
+            "3) Contrasta brevemente valores clave entre propuestas.\n"
+            "4) Concluye con una recomendación razonada (no inventes valores).\n\n"
+            "DATOS NUMÉRICOS:\n"
+            f"{num_lines}\n\n"
+            "DATOS DE RIESGOS:\n"
+            f"{risk_lines}\n\n"
+            "OBJETO (extractos):\n"
+            f"{obj_lines}\n\n"
+            "Resumen:"
         )
 
-        # Limita tokens de salida para acelerar
-        out = self.llm.invoke(prompt, max_tokens=300).content.strip()
+        out = self.llm.invoke(prompt, max_tokens=320).content.strip()
         self._cache[key] = out
         return out

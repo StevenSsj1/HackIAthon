@@ -20,7 +20,7 @@ class RAGGraphPipeline:
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
-        self.comparator    = ComparatorAgent()
+        self.comparator = ComparatorAgent(api_key=openai_api_key)
         self.ruc_agent     = RUCComplianceAgent(allowed_types=set(allowed_types or []), http_timeout=http_timeout)
 
         # Flag para narrativa con LLM en compare()
@@ -118,29 +118,42 @@ class RAGGraphPipeline:
         return state
 
     def compare(self, state):
+        # tabla texto (igual)
         wide_df = self.comparator.compare(state["sections"])
-        num_df  = self.comparator.compare_numeric(state["sections"])
+
+        # numérico usando LLM (+ fallback automático del agente nuevo)
+        num_df  = self.comparator.compare_numeric(state["sections"], use_llm=True)
+
+        # ranking sobre num_df
         ranked  = self.comparator.rank_offers(num_df)
+
+        # NUEVO: DF de riesgos a partir de alerts (Verify)
+        alerts  = state.get("alerts", {}) or {}
+        risk_df = self.comparator.build_risk_df(alerts)
 
         narrative = ""
         if self.compare_with_llm:
-            # Solo si el flag está habilitado generamos narrativa con LLM
             from src.agents.compare_llm import CompareNarratorAgent
             narrator = CompareNarratorAgent(api_key=self.openai_llm.api_key)
 
-            # sections_lite: solo “objeto del contrato” (corto)
+            # objeto corto por doc (para contexto del LLM)
             sections_lite = {}
             for doc, secs in state["sections"].items():
-                obj = (secs.get("objeto del contrato","") or "")[:700]
+                obj = (secs.get("objeto del contrato", "") or "")[:700]
                 sections_lite[doc] = {"objeto del contrato": obj}
 
-            narrative = narrator.summarize(num_df, sections_lite)
+            # OJO: si tu CompareNarratorAgent nuevo pide risk_df:
+            narrative = narrator.summarize(num_df, risk_df, sections_lite)
 
+        # guardar todo en el estado
         state["comparison_table"]     = wide_df
         state["numeric_comparison"]   = num_df
+        state["risk_comparison"]      = risk_df   # <- NUEVO para la UI
         state["ranking"]              = ranked
         state["comparison_narrative"] = narrative
         return state
+
+
 
     def run(self, doc_paths):
         initial_state = {"doc_paths": doc_paths}
