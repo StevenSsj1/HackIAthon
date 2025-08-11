@@ -2,6 +2,7 @@ import re, json, hashlib
 import pandas as pd
 from typing import Dict, List, Any, Optional
 from langchain_openai import ChatOpenAI
+from src.config import MODEL_NAME
 
 # ---------- Utilidades de parsing base ----------
 _NUM = re.compile(r"[-+]?\d[\d.,]*")
@@ -77,7 +78,7 @@ class ComparatorAgent:
     - Si se provee api_key, usa LLM para extraer numéricos (JSON estricto) con caché por doc.
     - Si no, usa regex/heurísticas como fallback.
     """
-    def __init__(self, api_key: Optional[str] = None, model_name: str = "gpt-4o-mini", temperature: float = 0.0):
+    def __init__(self, api_key: Optional[str] = None, model_name: str = MODEL_NAME, temperature: float = 0.0):
         self.llm = ChatOpenAI(model=model_name, api_key=api_key, temperature=temperature) if api_key else None
         self._num_cache: Dict[str, Dict[str, Any]] = {}
 

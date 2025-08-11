@@ -350,7 +350,7 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                 gr.update(),  # resumen
                 gr.update(),  # sec1
                 gr.update(),  # al1
-                gr.update(choices=[], value="Todas las secciones"),  # section_jump
+                gr.update(choices=["Todas las secciones"], value="Todas las secciones"),  # section_jump
                 {},  # section_pages_state
                 "",  # current_pdf_path
                 0,   # total_pages_state
@@ -436,7 +436,7 @@ with gr.Blocks(title="📊 Análisis Inteligente de Documentos", theme=gr.themes
                 gr.update(),  # resumen
                 gr.update(),  # sec1
                 gr.update(),  # al1
-                gr.update(choices=[], value="Todas las secciones"),  # section_jump
+                gr.update(choices=["Todas las secciones"], value="Todas las secciones"),  # section_jump
                 {},  # section_pages_state
                 "",  # current_pdf_path
                 0,   # total_pages_state

@@ -2,6 +2,7 @@ from typing import Dict
 import hashlib, json
 import pandas as pd
 from langchain_openai import ChatOpenAI
+from src.config import MODEL_NAME
 
 class CompareNarratorAgent:
     """
@@ -10,8 +11,10 @@ class CompareNarratorAgent:
     - DF de riesgos (totales, por tipo y severidad)
     - Extracto de “objeto del contrato”
     Cachea por hash del payload (orden estable por documento).
+    Además expone un método `qa(...)` para responder preguntas
+    en base a esos mismos datos (sin inventar).
     """
-    def __init__(self, api_key: str, model_name: str = "gpt-4o-mini", temperature: float = 0.0):
+    def __init__(self, api_key: str, model_name: str = MODEL_NAME, temperature: float = 0.0):
         self.llm = ChatOpenAI(model=model_name, api_key=api_key, temperature=temperature)
         self._cache: Dict[str, str] = {}
 
@@ -32,12 +35,9 @@ class CompareNarratorAgent:
         else:
             num_min = pd.DataFrame(columns=num_cols_all)
 
-        # Asegura todas las columnas (faltantes como NaN)
         for c in num_cols_all:
             if c not in num_min.columns:
                 num_min[c] = pd.NA
-
-        # Tipos numéricos y redondeo; orden estable
         for c in num_cols_all:
             if c != "documento":
                 num_min[c] = pd.to_numeric(num_min[c], errors="coerce").round(3)
@@ -139,5 +139,73 @@ class CompareNarratorAgent:
         )
 
         out = self.llm.invoke(prompt, max_tokens=320).content.strip()
+        self._cache[key] = out
+        return out
+
+    # ===================== QA SOBRE EL ANÁLISIS =====================
+    def _build_qa_payload(
+        self,
+        numeric_df: pd.DataFrame | None,
+        risk_df: pd.DataFrame | None,
+        ranking_df: pd.DataFrame | None,
+        sections_by_doc: Dict[str, Dict[str,str]] | None
+    ) -> Dict:
+        base = self._build_payload(numeric_df, risk_df, sections_by_doc)
+        if isinstance(ranking_df, pd.DataFrame) and not ranking_df.empty:
+            rk_cols = ["documento","score","presupuesto_usd","plazo_dias","garantia_pct"]
+            keep = [c for c in rk_cols if c in ranking_df.columns]
+            rk = ranking_df[keep].copy()
+            if "documento" in rk.columns:
+                rk["documento"] = rk["documento"].astype(str)
+                rk = rk.sort_values(["score","documento"], ascending=[False, True])
+            for c in ["score","presupuesto_usd","plazo_dias","garantia_pct"]:
+                if c in rk.columns:
+                    rk[c] = pd.to_numeric(rk[c], errors="coerce").round(4)
+            rk_min = rk.to_dict(orient="records")
+        else:
+            rk_min = []
+
+        base["ranking"] = rk_min
+        return base
+
+    def qa(
+        self,
+        question: str,
+        numeric_df: pd.DataFrame | None,
+        risk_df: pd.DataFrame | None,
+        ranking_df: pd.DataFrame | None,
+        sections_by_doc: Dict[str, Dict[str,str]] | None
+    ) -> str:
+        """
+        Responde preguntas generales sobre el análisis (numéricos, riesgos, ranking y objeto).
+        No inventa datos: si algo no está en el payload, indícalo explícitamente.
+        """
+        payload = self._build_qa_payload(numeric_df, risk_df, ranking_df, sections_by_doc)
+        raw = json.dumps({"q": question, "data": payload}, ensure_ascii=False, sort_keys=True)
+        key = hashlib.md5(raw.encode("utf-8")).hexdigest()
+        if key in self._cache:
+            return self._cache[key]
+
+        system = (
+            "Responde SOLO usando los datos provistos. Si la respuesta no está en los datos, di: "
+            "\"No consta en el análisis\" y sugiere qué dato sería necesario. "
+            "Cuando cites números, incluye el documento y la unidad (USD, días, %). "
+            "Sé breve y directo (máx. 6–8 líneas)."
+        )
+
+        prompt = (
+            f"Pregunta del usuario: {question}\n\n"
+            f"=== NUMÉRICOS POR DOCUMENTO ===\n{json.dumps(payload.get('num', []), ensure_ascii=False)}\n\n"
+            f"=== RIESGOS POR DOCUMENTO ===\n{json.dumps(payload.get('risk', []), ensure_ascii=False)}\n\n"
+            f"=== RANKING (mayor score=mejor) ===\n{json.dumps(payload.get('ranking', []), ensure_ascii=False)}\n\n"
+            f"=== OBJETO (extractos) ===\n{json.dumps(payload.get('obj', {}), ensure_ascii=False)}\n\n"
+            "Respuesta:"
+        )
+
+        out = self.llm.invoke(
+            [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            max_tokens=320
+        ).content.strip()
+
         self._cache[key] = out
         return out
