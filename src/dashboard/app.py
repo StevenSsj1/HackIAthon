@@ -18,11 +18,11 @@ with gr.Blocks(theme=gr.themes.Soft(), title="📄 Documentos y 📊 Análisis")
     library.demo.render()
 
 # Ruta /analisis
-with demo.route("analisis"):
+with demo.route("Analysis"):
     analysis_page.demo.render()
 
 # NUEVO: Ruta /comparacion
-with demo.route("comparacion"):
+with demo.route("Comparison"):
     comparison_page.demo.render()
 
 if __name__ == "__main__":

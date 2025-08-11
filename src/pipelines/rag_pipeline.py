@@ -4,16 +4,16 @@ from src.agents.section_llm import SectionLLMAgent
 from src.agents.verify import VerifyAgent
 from src.agents.compare import ComparatorAgent
 from src.utils.openai_llm import OpenAIProvider
-from src.agents.ruc_agent import RUCComplianceAgent  # versión HTTP
+from src.agents.ruc_agent import RUCComplianceAgent
 
 class RAGGraphPipeline:
     def __init__(
         self,
         openai_api_key=None,
-        use_llm_for_verify=False,
+        use_llm_for_verify=True,
         allowed_types=None,
         http_timeout: int = 15,
-        compare_with_llm: bool = True,    # <-- NUEVO
+        compare_with_llm: bool = True,
     ):
         # Agentes
         self.extractor     = ExtractorAgent(api_key=openai_api_key, persist_dir=".chroma")
