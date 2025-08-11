@@ -54,20 +54,65 @@ def _save_doc_cache(doc_id: str, payload: Dict) -> None:
     except Exception as e:
         print(f"[analysis_cache] Advertencia: no se pudo escribir caché {fp}: {e}")
 
+_SEV_ORDER = {"baja": 1, "media": 2, "alta": 3}
+
+def _sev_norm(x):
+    return (str(x) or "").strip().lower()
+
+def _sev_to_light(s):
+    s = _sev_norm(s)
+    if s == "alta":  return "🔴"
+    if s == "media": return "🟠"
+    if s == "baja":  return "🟢"
+    return "⚪"
+
+def _sev_to_label(s):
+    s = _sev_norm(s)
+    if s in ("alta", "media", "baja"):
+        return s
+    return "nula"
+
+def _aggregate_severity(items):
+    """
+    items: lista[dict] con clave 'severidad' (puede venir None/[]).
+    Devuelve: (emoji_agg, label_agg, counts_dict)
+    """
+    counts = {"baja": 0, "media": 0, "alta": 0}
+    if not items:
+        return "⚪", "nula", counts
+    max_score = 0
+    for it in items:
+        if isinstance(it, dict):
+            sev = _sev_norm(it.get("severidad", ""))
+            if sev in counts:
+                counts[sev] += 1
+                max_score = max(max_score, _SEV_ORDER[sev])
+    inv = {v: k for k, v in _SEV_ORDER.items()}
+    agg_label = inv.get(max_score, "nula")
+    agg_emoji = _sev_to_light(agg_label)
+    return agg_emoji, agg_label, counts
+
 
 # --- formateador de alertas (acepta lista[str] o lista[dict]) ---
-def _format_alert_items(items, *, bullet=True, extra_blank_line=True) -> str:
+def _format_alert_items(items, *, bullet=True, extra_blank_line=True, include_header=False) -> str:
     """
     items puede ser:
       - None / []                       -> "OK"
       - lista[str]
       - lista[dict] con claves: tipo, descripcion, evidencia, recomendacion, severidad
+
+    include_header=True añade una línea resumen al inicio con el semáforo agregado
+    y el conteo por severidades.
     """
     if not items:
         return "OK"
 
     lines = []
     prefix = "• " if bullet else ""
+
+    if include_header:
+        agg_emoji, agg_label, counts = _aggregate_severity(items)
+        lines.append(f"{agg_emoji} {agg_label} — alta:{counts['alta']} | media:{counts['media']} | baja:{counts['baja']}")
 
     for it in items:
         if isinstance(it, str):
@@ -80,14 +125,16 @@ def _format_alert_items(items, *, bullet=True, extra_blank_line=True) -> str:
             tipo = (it.get("tipo") or "hallazgo").strip()
             desc = (it.get("descripcion") or "").strip()
             evid = (it.get("evidencia") or "").strip()
-            sev  = (it.get("severidad") or "-").strip()
+            sev_raw = (it.get("severidad") or "").strip()
+            sev_lbl = _sev_to_label(sev_raw)         # alta|media|baja|nula
+            sev_emoji = _sev_to_light(sev_lbl)       # 🔴🟠🟢⚪
             rec  = (it.get("recomendacion") or "").strip()
 
-            chunk = f"{prefix}[{sev}] {tipo}: {desc}"
+            chunk = f"{prefix}{sev_emoji} [{sev_lbl}] {tipo}: {desc}"
             if evid:
-                chunk += f"\n   evidencia: {evid}"
+                chunk += f"\n   Evidencia: {evid}"
             if rec:
-                chunk += f"\n   rec: {rec}"
+                chunk += f"\n   Recomendación: {rec}"
             lines.append(chunk)
             continue
 
@@ -95,7 +142,6 @@ def _format_alert_items(items, *, bullet=True, extra_blank_line=True) -> str:
         if s:
             lines.append(prefix + s)
 
-    # separador entre hallazgos
     sep = "\n\n" if extra_blank_line else "\n"
     return sep.join(lines) if lines else "OK"
 
@@ -186,11 +232,12 @@ def analyze_documents(selected_files: List[str]):
                 columns=["Sección", "Contenido"]
             )
 
-            # <-- CAMBIO: formatear la lista de dicts a texto
-            al_pairs = []
+            al_rows = []
             for k, v in (alerts_by_doc.get(nm, {}) or {}).items():
-                al_pairs.append((k, _format_alert_items(v)))
-            al_df = pd.DataFrame(al_pairs, columns=["Sección", "Alertas"])
+                light, label, _ = _aggregate_severity(v)
+                formatted = _format_alert_items(v, include_header=False)
+                al_rows.append({"Sección": k, "Severidad": f"{light} {label}", "Alertas": formatted})
+            al_df = pd.DataFrame(al_rows, columns=["Sección", "Severidad", "Alertas"])
 
             # Agregar fila RUC a la tabla de alertas
             rc = ruc_check.get(nm, {}) or {}
@@ -198,15 +245,13 @@ def analyze_documents(selected_files: List[str]):
             ok = rc.get("ok", False)
             reason = rc.get("reason") or ""
             if ruc:
-                if ok:
-                    al_df.loc[len(al_df)] = ["RUC", f"{ruc} ✅"]
-                else:
-                    al_df.loc[len(al_df)] = ["RUC", f"{ruc} ❌ {reason}"]
+                text = f"{ruc} ✅" if ok else f"{ruc} ❌ {reason}"
             else:
-                al_df.loc[len(al_df)] = ["RUC", "No detectado en el documento"]
+                text = "No detectado en el documento"
+            al_df.loc[len(al_df)] = {"Sección": "RUC", "Severidad": "⚪ nula", "Alertas": text}
         else:
             sec_df = pd.DataFrame(columns=["Sección", "Contenido"])
-            al_df = pd.DataFrame(columns=["Sección", "Alertas"])
+            al_df = pd.DataFrame(columns=["Sección", "Severidad", "Alertas"])
 
         section_tables.append(sec_df)
         alert_tables.append(al_df)

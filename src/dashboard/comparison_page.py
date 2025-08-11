@@ -41,30 +41,39 @@ def _bar_if_possible(x, y, title: str, xlabel: str | None = None, ylabel: str | 
 
 def _stacked_severity_bars(risk_df: pd.DataFrame) -> plt.Figure:
     title = "Riesgos por severidad (apilado)"
-    if risk_df is None or risk_df.empty:
+    if risk_df is None or risk_df.empty or "documento" not in risk_df.columns:
         return _empty_fig(title)
     try:
         df = risk_df.copy()
-        for c in ["sev_baja","sev_media","sev_alta"]:
-            if c not in df.columns:
-                df[c] = 0
-            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
-        x = df["documento"].astype(str)
-        b = df["sev_baja"].values
-        m = df["sev_media"].values
-        a = df["sev_alta"].values
+
+        # Asegurar columnas y tipos numéricos
+        for c in ("sev_baja", "sev_media", "sev_alta"):
+            df[c] = pd.to_numeric(df.get(c, 0), errors="coerce").fillna(0)
+
+        x = df["documento"].astype(str).tolist()
+        b = df["sev_baja"].to_numpy()
+        m = df["sev_media"].to_numpy()
+        a = df["sev_alta"].to_numpy()
+
+        # Colores fijos por severidad (semáforo)
+        color_baja  = "#2ecc71"  # verde
+        color_media = "#f39c12"  # naranja
+        color_alta  = "#e74c3c"  # rojo
 
         fig = plt.figure()
-        plt.bar(x, b, label="Baja")
-        plt.bar(x, m, bottom=b, label="Media")
-        plt.bar(x, a, bottom=b+m, label="Alta")
+        plt.bar(x, b, label="Baja",  color=color_baja)
+        plt.bar(x, m, bottom=b,   label="Media", color=color_media)
+        plt.bar(x, a, bottom=b+m, label="Alta",  color=color_alta)
+
         plt.title(title)
         plt.ylabel("Conteo de hallazgos")
         plt.xticks(rotation=20, ha="right")
-        plt.legend()
+        plt.legend(title="Severidad", loc="upper right")
+        plt.tight_layout()
         return fig
     except Exception:
         return _empty_fig(title)
+
 
 def _build_compare_plots(numeric_df: pd.DataFrame, risk_df: pd.DataFrame) -> Dict[str, plt.Figure | None]:
     out = {
