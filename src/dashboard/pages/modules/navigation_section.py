@@ -1,7 +1,5 @@
-import pandas as pd
-from typing import Dict, List, Tuple
 import unicodedata
-import re
+from typing import Dict, List, Tuple
 
 from src.agents.extractor import ExtractorAgent
 from src.agents.section_llm import SECTION_ALIASES
@@ -29,12 +27,16 @@ class SectionNavigator:
                 return canon
         return ""
     
-    def build_section_page_map(self, pdf_path: str) -> Tuple[int, List[str]]:
-        """Construye el mapa de secciones a páginas y retorna (total_pages, sections_list)"""
+    def build_section_page_map(self, pdf_path: str) -> Tuple[Dict[str, Dict[int, List[str]]], List[str], int]:
+        """
+        Construye el mapa de secciones a páginas.
+        Retorna: (mapa, lista_secciones, total_páginas)
+        mapa: {seccion: {pagina(1-based): [snippets...]}}
+        """
         if not pdf_path:
             self.section_pages_map = {}
             self.sections_list = []
-            return 0, []
+            return {}, [], 0
         
         # Obtener total de páginas
         try:
@@ -79,7 +81,7 @@ class SectionNavigator:
             self.section_pages_map.setdefault(canon, {}).setdefault(page1, []).append(snippet)
 
         self.sections_list = sorted(self.section_pages_map.keys())
-        return total_pages, self.sections_list
+        return self.section_pages_map, self.sections_list, total_pages
     
     def get_section_page(self, section: str) -> Tuple[int, List[str]]:
         """Obtiene la primera página y snippets de una sección"""
@@ -99,9 +101,3 @@ class SectionNavigator:
         if not section or section == "Todas las secciones":
             return []
         return self.section_pages_map.get(section, {}).get(page, [])
-    
-    def get_combined_sections(self, analysis_sections: List[str]) -> List[str]:
-        """Combina secciones del análisis con las del mapa de páginas"""
-        combined = list(set(analysis_sections + self.sections_list))
-        combined.sort()
-        return ["Todas las secciones"] + combined

@@ -70,88 +70,24 @@ class PDFViewer:
         except Exception:
             return None
     
-    def create_thumbnail_gallery(self, current_page: int = 1, enable_click_navigation: bool = True) -> str:
-        """Crea la galería HTML de thumbnails con navegación por click"""
+    def create_thumbnail_gallery(self, current_page: int = 1) -> str:
+        """Crea la galería HTML de thumbnails"""
         if not self.current_pdf_path:
             return "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería de páginas</p>"
         
         try:
             doc = fitz.open(self.current_pdf_path)
             
-            # JavaScript para manejar clicks y comunicación con Gradio
-            js_script = """
-            <script>
-            window.navigateToPage = function(pageNum) {
-                // Actualizar el input de página en Gradio
-                const pageInput = document.querySelector('#page_input input');
-                if (pageInput) {
-                    pageInput.value = pageNum;
-                    pageInput.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-                
-                // Disparar evento personalizado para que Gradio detecte el cambio
-                window.dispatchEvent(new CustomEvent('thumbnailPageClick', { 
-                    detail: { page: pageNum } 
-                }));
-                
-                // Mostrar feedback visual
-                const toast = document.createElement('div');
-                toast.innerHTML = '🎯 Navegando a página ' + pageNum;
-                toast.style.cssText = `
-                    position: fixed; 
-                    top: 20px; 
-                    right: 20px; 
-                    background: #4CAF50; 
-                    color: white; 
-                    padding: 12px 16px; 
-                    border-radius: 6px; 
-                    z-index: 1000; 
-                    font-size: 14px;
-                    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
-                    animation: slideIn 0.3s ease-out;
-                `;
-                
-                // Añadir animación CSS
-                if (!document.querySelector('#toast-animation-style')) {
-                    const style = document.createElement('style');
-                    style.id = 'toast-animation-style';
-                    style.textContent = `
-                        @keyframes slideIn {
-                            from { transform: translateX(100%); opacity: 0; }
-                            to { transform: translateX(0); opacity: 1; }
-                        }
-                    `;
-                    document.head.appendChild(style);
-                }
-                
-                document.body.appendChild(toast);
-                setTimeout(() => {
-                    if (document.body.contains(toast)) {
-                        document.body.removeChild(toast);
-                    }
-                }, 2000);
-            };
-            </script>
-            """
-            
             html_content = f"""
-            {js_script}
-            <div style="max-height: 400px; overflow-y: auto; padding: 10px; border: 1px solid #e0e0e0; border-radius: 8px; background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                    <h5 style="margin: 0; color: #333; font-size: 16px; font-weight: 600;">
-                        📋 Navegador de Páginas
-                    </h5>
-                    <span style="background: #007bff; color: white; padding: 4px 8px; border-radius: 12px; font-size: 12px; font-weight: 500;">
-                        {self.total_pages} páginas
-                    </span>
-                </div>
-                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px;">
+            <div style="max-height: 300px; overflow-y: auto; padding: 8px; border: 1px solid #e0e0e0; border-radius: 6px; background: #fafafa;">
+                <h5 style="margin-top: 0; margin-bottom: 8px; color: #333; font-size: 14px;">📋 Navegador ({self.total_pages} págs.)</h5>
+                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 6px;">
             """
             
             for page_num in range(self.total_pages):
                 try:
                     page = doc[page_num]
-                    mat = fitz.Matrix(0.5, 0.5)  # Thumbnails un poco más grandes
+                    mat = fitz.Matrix(0.4, 0.4)
                     pix = page.get_pixmap(matrix=mat)
                     img_data = pix.tobytes("png")
                     img = Image.open(io.BytesIO(img_data))
@@ -160,48 +96,34 @@ class PDFViewer:
                     img.save(buffered, format="PNG")
                     img_str = base64.b64encode(buffered.getvalue()).decode()
                     
-                    is_current = (page_num + 1) == current_page
-                    border_color = "#007bff" if is_current else "#dee2e6"
-                    border_width = "3px" if is_current else "2px"
-                    bg_color = "#e3f2fd" if is_current else "white"
-                    text_color = "#007bff" if is_current else "#6c757d"
-                    font_weight = "bold" if is_current else "500"
-                    
-                    click_action = f"navigateToPage({page_num + 1})" if enable_click_navigation else ""
-                    cursor_style = "cursor: pointer;" if enable_click_navigation else "cursor: default;"
+                    border_color = "#4CAF50" if (page_num + 1) == current_page else "#e0e0e0"
+                    border_width = "3px" if (page_num + 1) == current_page else "1px"
                     
                     html_content += f"""
-                    <div style="text-align: center; border: {border_width} solid {border_color}; border-radius: 6px; 
-                               padding: 6px; {cursor_style} transition: all 0.3s ease; background: {bg_color};
-                               box-shadow: 0 2px 4px rgba(0,0,0,0.1);"
-                         onmouseover="if(this.style.cursor === 'pointer') {{ 
-                             this.style.transform='scale(1.05)'; 
-                             this.style.boxShadow='0 4px 12px rgba(0,123,255,0.3)';
-                             this.style.zIndex='10';
-                         }}"
-                         onmouseout="if(this.style.cursor === 'pointer') {{ 
-                             this.style.transform='scale(1)'; 
-                             this.style.boxShadow='0 2px 4px rgba(0,0,0,0.1)';
-                             this.style.zIndex='1';
-                         }}"
-                         onclick="{click_action}"
-                         title="{'Click para ir a la página ' + str(page_num + 1) if enable_click_navigation else 'Página ' + str(page_num + 1)}">
+                    <div style="text-align: center; border: {border_width} solid {border_color}; border-radius: 4px; padding: 3px; 
+                               cursor: pointer; transition: all 0.3s; background: white;"
+                         onmouseover="this.style.transform='scale(1.05)'; this.style.boxShadow='0 2px 4px rgba(0,0,0,0.2)'"
+                         onmouseout="this.style.transform='scale(1)'; this.style.boxShadow='none'"
+                         onclick="navigator.clipboard.writeText('{page_num + 1}').then(() => {{
+                             const toast = document.createElement('div');
+                             toast.innerHTML = '✅ Pág {page_num + 1}';
+                             toast.style.cssText = 'position:fixed;top:20px;right:20px;background:#4CAF50;color:white;padding:8px;border-radius:4px;z-index:1000;font-size:12px;';
+                             document.body.appendChild(toast);
+                             setTimeout(() => document.body.removeChild(toast), 1500);
+                         }})">
                         <img src="data:image/png;base64,{img_str}" 
-                             style="width: 100%; height: auto; border-radius: 4px; 
-                                    box-shadow: 0 1px 3px rgba(0,0,0,0.2);" />
-                        <div style="font-size: 11px; font-weight: {font_weight}; margin-top: 4px; 
-                                   color: {text_color}; padding: 2px;">
+                             style="width: 100%; height: auto; border-radius: 2px;" />
+                        <div style="font-size: 10px; font-weight: bold; margin-top: 2px; color: {border_color};">
                             {page_num + 1}
-                            {'📍' if is_current else ''}
                         </div>
                     </div>
                     """
                 except Exception:
                     html_content += f"""
-                    <div style="text-align: center; border: 2px solid #dee2e6; border-radius: 6px; 
-                               padding: 15px; background: #f8f9fa; color: #6c757d;">
-                        <div style="font-size: 11px; font-weight: 500;">{page_num + 1}</div>
-                        <div style="font-size: 9px; color: #dc3545;">Error</div>
+                    <div style="text-align: center; border: 1px solid #e0e0e0; border-radius: 4px; padding: 10px; 
+                               background: #f5f5f5; color: #888;">
+                        <div style="font-size: 10px;">{page_num + 1}</div>
+                        <div style="font-size: 8px;">Error</div>
                     </div>
                     """
             
@@ -209,15 +131,13 @@ class PDFViewer:
             
             html_content += """
                 </div>
-                <div style="margin-top: 10px; padding: 8px; background: #e3f2fd; border-radius: 4px; border-left: 4px solid #007bff;">
-                    <p style="color: #1565c0; font-size: 11px; margin: 0; text-align: center; font-weight: 500;">
-                        💡 Click en cualquier página para navegar directamente
-                    </p>
-                </div>
+                <p style="color: #666; font-size: 10px; margin-top: 6px; text-align: center;">
+                    💡 Click para copiar número de página
+                </p>
             </div>
             """
             
             return html_content
             
         except Exception as e:
-            return f"<p style='color: #dc3545; text-align: center; padding: 20px;'>❌ Error generando galería: {str(e)}</p>"
+            return f"<p style='color: #ff6b6b;'>Error generando galería: {str(e)}</p>"
