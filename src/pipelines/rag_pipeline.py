@@ -5,6 +5,7 @@ from src.agents.verify import VerifyAgent
 from src.agents.compare import ComparatorAgent
 from src.utils.openai_llm import OpenAIProvider
 from src.agents.ruc_agent import RUCComplianceAgent
+from src.agents.align_sheets import AlignmentAgent
 
 class RAGGraphPipeline:
     def __init__(
@@ -20,8 +21,9 @@ class RAGGraphPipeline:
         self.openai_llm    = OpenAIProvider(api_key=openai_api_key)
         self.section_agent = SectionLLMAgent(self.openai_llm)
         self.verify_agent  = VerifyAgent(llm=self.openai_llm if use_llm_for_verify else None)
-        self.comparator = ComparatorAgent(api_key=openai_api_key)
+        self.comparator    = ComparatorAgent(api_key=openai_api_key)
         self.ruc_agent     = RUCComplianceAgent(allowed_types=set(allowed_types or []), http_timeout=http_timeout)
+        self.align_agent   = AlignmentAgent(llm=self.openai_llm, extractor=self.extractor, api_key=openai_api_key)
 
         # Flag para narrativa con LLM en compare()
         self.compare_with_llm = compare_with_llm
@@ -33,6 +35,7 @@ class RAGGraphPipeline:
         self.graph.add_node("verify",       self.verify)
         self.graph.add_node("ruc_validate", self.ruc_validate)
         self.graph.add_node("compare",      self.compare)
+        self.graph.add_node("align",        self.align)
 
         # Conexiones
         self.graph.add_edge(START,         "extract")
@@ -40,7 +43,8 @@ class RAGGraphPipeline:
         self.graph.add_edge("section",     "verify")
         self.graph.add_edge("verify",      "ruc_validate")
         self.graph.add_edge("ruc_validate","compare")
-        self.graph.add_edge("compare",     END)
+        self.graph.add_edge("compare",     "align")
+        self.graph.add_edge("align",       END)
 
         # Compilamos el grafo en un runner
         self.runner = self.graph.compile()
@@ -152,7 +156,47 @@ class RAGGraphPipeline:
         state["ranking"]              = ranked
         state["comparison_narrative"] = narrative
         return state
+    
+    def align(self, state):
+        """
+        Alinea Pliego vs Contrato solo si hay EXACTAMENTE 2 documentos.
+        Rellena alignment_table, alignment_numeric, alignment_narrative (o error).
+        No toca la comparación multi-oferentes existente.
+        """
+        names = list(state["sections"].keys())
+        state["alignment_table"]     = None
+        state["alignment_numeric"]   = None
+        state["alignment_narrative"] = ""
+        state["alignment_error"]     = None
 
+        if len(names) != 2:
+            # Nada que alinear si no son 2 docs
+            return state
+
+        # Heurística simple por nombre de archivo; si ya guardas doc_type en metadata, úsalo aquí
+        def _guess_pair(n1, n2):
+            a, b = n1.lower(), n2.lower()
+            if "contrat" in a and "plieg" in b: return (n2, n1)
+            if "contrat" in b and "plieg" in a: return (n1, n2)
+            return (n1, n2)  # fallback: primero pliego, segundo contrato
+
+        pliego_name, contrato_name = _guess_pair(names[0], names[1])
+
+        try:
+            result = self.align_agent.compare_pair(
+                pliego_name=pliego_name,
+                contrato_name=contrato_name,
+                sections=state["sections"],     # secciones "clean" del SectionLLMAgent
+                chunks=state["chunks"],         # chunks con metadata.section/page
+                doc_paths=state["doc_paths"],
+            )
+            state["alignment_table"]     = result.get("alignment_table")
+            state["alignment_numeric"]   = result.get("numeric_alignment")
+            state["alignment_narrative"] = result.get("alignment_narrative")
+        except Exception as e:
+            state["alignment_error"] = str(e)
+
+        return state
 
 
     def run(self, doc_paths):
