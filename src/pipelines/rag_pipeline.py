@@ -50,28 +50,24 @@ class RAGGraphPipeline:
         self.runner = self.graph.compile()
 
     def extract(self, state):
-        texts = {
-            name: self.extractor.extract_full_text(path)
-            for name, path in state["doc_paths"].items()
-        }
-
-        # Indexado/cache y metadatos
-        chunks_by_doc = {}
-        index_info_by_doc = {}
-        doc_ids = {}
-
+        texts, chunks_by_doc, index_info_by_doc, doc_ids, retrievers = {}, {}, {}, {}, {}
         for name, path in state["doc_paths"].items():
-            _ = self.extractor.build_vectorstore(path)
-            chunks = self.extractor.get_indexed_chunks(path)
+            texts[name]  = self.extractor.extract_full_text(path)
+            _ = self.extractor.build_vectorstore(path)          # idempotente
+            chunks = self.extractor.get_indexed_chunks(path)    # cache en memoria
             chunks_by_doc[name] = chunks
             index_info_by_doc[name] = self.extractor.get_collection_info(path)
             if chunks:
                 doc_ids[name] = chunks[0].metadata.get("doc_id")
+            retrievers[name] = self.extractor.get_retriever(path)  # construido 1 vez
 
-        state["texts"]   = texts
-        state["chunks"]  = chunks_by_doc
-        state["indexes"] = index_info_by_doc
-        state["doc_ids"] = doc_ids
+        state.update({
+            "texts": texts,
+            "chunks": chunks_by_doc,
+            "indexes": index_info_by_doc,
+            "doc_ids": doc_ids,
+            "retrievers": retrievers,
+        })
         return state
 
     def section(self, state):
@@ -79,7 +75,8 @@ class RAGGraphPipeline:
         sections_per_doc_clean = {}
 
         for name, text in state["texts"].items():
-            retriever = self.extractor.get_retriever(state["doc_paths"][name])
+            # retriever = self.extractor.get_retriever(state["doc_paths"][name])
+            retriever = state["retrievers"][name]
             sec_agent = SectionLLMAgent(self.openai_llm, retriever=retriever, render_mode="summary")
             out = sec_agent.classify_sections(text, chunks=state["chunks"].get(name))
 
