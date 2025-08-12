@@ -1,4 +1,4 @@
-import re, json, hashlib
+import re, json, hashlib, os
 import pandas as pd
 from typing import Dict, List, Any, Optional
 from langchain_openai import ChatOpenAI
@@ -79,8 +79,27 @@ class ComparatorAgent:
     - Si no, usa regex/heurísticas como fallback.
     """
     def __init__(self, api_key: Optional[str] = None, model_name: str = MODEL_NAME, temperature: float = 0.0):
+        self._num_cache_disk_path = os.path.join(".cache", "num_extract.jsonl")
+        os.makedirs(".cache", exist_ok=True)
+        self._num_cache_disk = {}
+        try:
+            with open(self._num_cache_disk_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    obj = json.loads(line)
+                    self._num_cache_disk[obj["key"]] = obj["data"]
+        except Exception:
+            pass
+
         self.llm = ChatOpenAI(model=model_name, api_key=api_key, temperature=temperature) if api_key else None
         self._num_cache: Dict[str, Dict[str, Any]] = {}
+
+    def _save_num_cache_disk(self, key, data):
+        self._num_cache_disk[key] = data
+        try:
+            with open(self._num_cache_disk_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"key": key, "data": data}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     # ------------------- Comparación de texto bruto -------------------
     def compare(self, docs: dict) -> pd.DataFrame:
@@ -135,6 +154,9 @@ class ComparatorAgent:
         key = self._llm_payload_hash(sections)
         if key in self._num_cache:
             return self._num_cache[key]
+        if key in self._num_cache_disk:
+            self._num_cache[key] = self._num_cache_disk[key]
+            return self._num_cache[key]
         prompt = self._llm_prompt(sections)
         try:
             out = self.llm.invoke(prompt, max_tokens=180).content
@@ -151,9 +173,59 @@ class ComparatorAgent:
                     except Exception:
                         data[k] = None
             self._num_cache[key] = data
+            self._save_num_cache_disk(key, data)
             return data
         except Exception:
             return None
+        
+    def _llm_extract_numeric_batch(self, docs: dict, batch_size: int = 4) -> dict[str, dict]:
+        out = {}
+        names = list(docs.keys())
+        for i in range(0, len(names), batch_size):
+            part = names[i:i+batch_size]
+            blocks = []
+            for nm in part:
+                s = docs[nm] or {}
+                # recorta para mantener tokens bajos
+                pres = (s.get("presupuesto","") or "")[:800]
+                pla  = (s.get("plazos","") or "")[:800]
+                gar  = (s.get("garantías","") or "")[:800]
+                ant  = (s.get("anticipo","") or "")[:600]
+                muls = "\n".join([
+                    (s.get("multas y penalizaciones","") or "")[:600],
+                    (s.get("multas","") or "")[:600],
+                    (s.get("penalidades","") or "")[:600],
+                ]).strip()
+                obj  = (s.get("objeto del contrato","") or "")[:300]
+                blocks.append(
+                    f'[[DOC "{nm}"]]\n'
+                    f'[PRESUPUESTO]\n{pres}\n\n[PLAZOS]\n{pla}\n\n[GARANTÍAS]\n{gar}\n\n'
+                    f'[ANTICIPO]\n{ant}\n\n[MULTAS]\n{muls}\n\n[OBJETO]\n{obj}\n'
+                )
+
+            prompt = (
+                "Devuelve UN SOLO JSON objeto cuyas claves son los nombres DOC. Para cada DOC, usa exactamente:\n"
+                '{"presupuesto_usd": number|null, "plazo_dias": number|null, "garantia_pct": number|null, '
+                '"anticipo_pct": number|null, "multa_dia_pct": number|null, "penal_tec_max_pct": number|null}.\n'
+                "Convierte meses→días (1 mes=30). Números sin símbolos. Si falta dato→null. SOLO JSON.\n\n"
+                + "\n".join(blocks)
+            )
+            resp = self.llm.invoke(prompt, max_tokens=450).content
+            data = json.loads(_clean_json(resp))
+
+            for nm in part:
+                rec = data.get(nm, {}) or {}
+                norm = {}
+                for k in ["presupuesto_usd","plazo_dias","garantia_pct","anticipo_pct","multa_dia_pct","penal_tec_max_pct"]:
+                    v = rec.get(k, None)
+                    try: norm[k] = float(v) if v not in ("", None) else None
+                    except: norm[k] = None
+                out[nm] = norm
+                # llena caches
+                key = self._llm_payload_hash(docs[nm])
+                self._num_cache[key] = norm
+                self._save_num_cache_disk(key, norm)
+        return out
 
     def _regex_numeric_from_sections(self, sections: Dict[str, str]) -> Dict[str, Any]:
         """Fallback rápido tipo ‘antes’: toma el primer número razonable por sección."""
@@ -178,16 +250,32 @@ class ComparatorAgent:
         - Si use_llm=True y hay api_key, usa extracción con LLM; si falla, hace fallback regex.
         - Todo queda como float (o NaN) para no romper gráficos.
         """
-        rows = []
-        for doc_name, sections in (docs or {}).items():
-            # 1) LLM (si está habilitado y disponible)
-            rec = self._llm_extract_numeric(sections) if use_llm and self.llm else None
-            # 2) Fallback robusto
-            if not rec:
-                rec = self._regex_numeric_from_sections(sections)
-            rec = {**rec, "documento": doc_name}
-            rows.append(rec)
+        results = {}
+        llm_candidates = {}
 
+        for doc_name, sections in (docs or {}).items():
+            regex = self._regex_numeric_from_sections(sections)
+            filled = sum(v is not None for v in (regex["presupuesto_usd"], regex["plazo_dias"], regex["garantia_pct"]))
+            if not (use_llm and self.llm):
+                results[doc_name] = regex
+                continue
+            if filled >= 2:
+                results[doc_name] = regex  # suficiente, sin LLM
+            else:
+                # Intenta caché LLM (RAM+disco) y, si no hay, márcalo para batch
+                cached = self._llm_extract_numeric(sections)  # esto ahora mirará disco también (ver #2)
+                if cached:
+                    results[doc_name] = cached
+                else:
+                    llm_candidates[doc_name] = sections
+
+        if llm_candidates:
+            batch = self._llm_extract_numeric_batch(llm_candidates, batch_size=3)
+            for nm, rec in batch.items():
+                results[nm] = rec
+
+        # construir df desde 'results'
+        rows = [{**results[nm], "documento": nm} for nm in (docs or {}).keys()]
         df = pd.DataFrame(rows)
         # tipar seguro
         for c in ["presupuesto_usd","plazo_dias","garantia_pct","anticipo_pct","multa_dia_pct","penal_tec_max_pct"]:
