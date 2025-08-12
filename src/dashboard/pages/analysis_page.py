@@ -11,6 +11,10 @@ from src.dashboard.pages.modules.navigation_section import SectionNavigator
 from src.dashboard.pages.modules.filter import DataFilter
 from src.dashboard.pages.modules.document_manager import DocumentManager
 
+import fitz  # PyMuPDF
+from PIL import Image, ImageDraw, ImageFont
+import io
+
 
 class AnalysisPage:
     """Página de análisis inteligente de documentos"""
@@ -26,6 +30,9 @@ class AnalysisPage:
         self.current_section = ""
         self.full_sections_data = pd.DataFrame()
         self.full_alerts_data = pd.DataFrame()
+
+        # Cache de miniaturas para la gr.Gallery
+        self._thumbnails = []
     
     def analyze_document(self, selection: str):
         """Analiza un documento seleccionado"""
@@ -58,8 +65,13 @@ class AnalysisPage:
         
         img = self.pdf_viewer.render_page(start_page, [])
         nav_text = f"📄 Página {start_page}/{total_pages} | Documento: {selection}"
-        gallery_html = self.pdf_viewer.create_thumbnail_gallery(start_page)
-        
+
+        # Generar miniaturas para gr.Gallery (igual que app.py)
+        self._thumbnails = self._generate_thumbnails(pdf_path)
+
+        # Generar información inicial de resaltados
+        initial_highlights_info = "Documento cargado. Selecciona una sección para ver los resaltados."
+
         return (
             analysis_result[0],  # resumen
             self.full_sections_data,  # sec1
@@ -70,9 +82,10 @@ class AnalysisPage:
             total_pages,  # total_pages_state
             img,          # pdf_image
             gr.update(value=nav_text),  # nav_info
-            gallery_html, # thumbnail_gallery
+            self._thumbnails, # thumbnails_gallery (lista de imágenes)
             self.full_sections_data,  # full_sections_data
             self.full_alerts_data,    # full_alerts_data
+            initial_highlights_info,  # highlights_info
         )
     
     def navigate_to_section(self, section: str, section_map: Dict, pdf_path: str, total_pages: int, 
@@ -91,24 +104,32 @@ class AnalysisPage:
             page = 1
             highlights = []
             nav_text = "📄 Mostrando todas las secciones del documento"
+            # Mostrar todas las miniaturas
+            filtered_thumbnails = self._thumbnails
         else:
             pages = sorted(section_map.get(section, {}).keys())
             if not pages:
                 page = 1
                 highlights = []
                 nav_text = f"Sección '{section}' sin páginas detectadas"
+                filtered_thumbnails = []
             else:
                 page = int(pages[0])
                 highlights = section_map.get(section, {}).get(page, [])
                 nav_text = f"📄 Página {page}/{total_pages} | Sección: {section} | {len(highlights)} fragmentos resaltados"
+                # Filtrar miniaturas solo para las páginas de esta sección
+                filtered_thumbnails = self._get_section_thumbnails(section, section_map)
         
         # Actualizar el visor PDF
         self.pdf_viewer.current_pdf_path = pdf_path
         self.pdf_viewer.total_pages = total_pages
         img = self.pdf_viewer.render_page(page, highlights)
-        gallery_html = self.pdf_viewer.create_thumbnail_gallery(page)
         
-        return img, nav_text, gallery_html, filtered_sections, filtered_alerts
+        # Generar información detallada de los resaltados
+        highlights_detail = self._generate_highlights_info(section, highlights, section_map)
+        
+        # Actualizar la galería con solo las páginas de la sección seleccionada
+        return img, nav_text, gr.update(value=filtered_thumbnails), filtered_sections, filtered_alerts, highlights_detail
     
     def navigate_to_page(self, pdf_path: str, page: int, current_section_name: str, 
                         section_map: Dict, total_pages: int):
@@ -130,9 +151,14 @@ class AnalysisPage:
         self.pdf_viewer.total_pages = total_pages
         img = self.pdf_viewer.render_page(page, highlights)
         nav_text = f"📄 Página {page}/{total_pages}{highlight_info}"
-        gallery_html = self.pdf_viewer.create_thumbnail_gallery(page)
         
-        return img, nav_text, gallery_html
+        # Mantener las miniaturas filtradas si hay una sección seleccionada
+        if current_section_name and current_section_name != "Todas las secciones":
+            filtered_thumbnails = self._get_section_thumbnails(current_section_name, section_map)
+        else:
+            filtered_thumbnails = self._thumbnails
+            
+        return img, nav_text, gr.update(value=filtered_thumbnails)
     
     def navigate_relative(self, pdf_path: str, nav_txt: str, direction: int, 
                          current_section_name: str, section_map: Dict, total_pages: int):
@@ -148,6 +174,8 @@ class AnalysisPage:
             current_page = 1
         
         target_page = max(1, min(current_page + direction, total_pages))
+        
+        # Usar navigate_to_page para mantener la consistencia de miniaturas filtradas
         return self.navigate_to_page(pdf_path, target_page, current_section_name, section_map, total_pages)
     
     def analyze_from_query(self, request: gr.Request):
@@ -162,6 +190,18 @@ class AnalysisPage:
             return self._get_empty_state()
         
         return self.analyze_document(fname)
+
+    def navigate_from_gallery(self, evt: gr.SelectData, pdf_path: str, current_section_name: str,
+                              section_map: Dict, total_pages: int):
+        """Navega haciendo clic en una miniatura de gr.Gallery (basado en app.py)"""
+        if not pdf_path:
+            return gr.update(), "Selecciona un documento", gr.update()
+        try:
+            page_index = int(evt.index)  # índice de la miniatura
+            page = page_index + 1
+        except Exception:
+            page = 1
+        return self.navigate_to_page(pdf_path, page, current_section_name, section_map, total_pages)
     
     def _get_combined_sections(self, analysis_sections: List[str], section_names: List[str]) -> List[str]:
         """Combina secciones del análisis con las del mapa de páginas"""
@@ -181,10 +221,121 @@ class AnalysisPage:
             0,   # total_pages_state
             None,  # pdf_image
             gr.update(value=""),  # nav_info
-            "<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería</p>",  # thumbnail_gallery
+            [],  # thumbnail_gallery (lista vacía en gr.Gallery)
             pd.DataFrame(),  # full_sections_data
             pd.DataFrame(),  # full_alerts_data
+            "Selecciona un documento para ver información de resaltados",  # highlights_info
         )
+
+    def _generate_thumbnails(self, pdf_path: str) -> List[Image.Image]:
+        """Genera miniaturas de todas las páginas (similar a get_page_thumbnail en app.py)"""
+        thumbnails: List[Image.Image] = []
+        try:
+            doc = fitz.open(pdf_path)
+            total = len(doc)
+            for i in range(total):
+                page = doc.load_page(i)
+                mat = fitz.Matrix(0.5, 0.5)  # Escala para miniatura
+                pix = page.get_pixmap(matrix=mat)
+                img_data = pix.tobytes("png")
+                img = Image.open(io.BytesIO(img_data))
+
+                # Agregar número de página (opcional, como en app.py)
+                draw = ImageDraw.Draw(img)
+                try:
+                    font = ImageFont.truetype("arial.ttf", 16)
+                except:
+                    font = ImageFont.load_default()
+                text = f"{i + 1}"
+                bbox = draw.textbbox((0, 0), text, font=font)
+                tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                padding = 2
+                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 180))
+                draw.text((padding, padding), text, fill=(255, 255, 255), font=font)
+
+                thumbnails.append(img)
+            doc.close()
+        except Exception:
+            # En caso de error, retornar lista vacía sin romper la interfaz
+            return []
+        return thumbnails
+
+    def _get_section_thumbnails(self, section_name: str, section_map: Dict) -> List[Image.Image]:
+        """Genera miniaturas solo para las páginas que contienen la sección seleccionada"""
+        section_pages = section_map.get(section_name, {})
+        if not section_pages:
+            return []
+
+        thumbnails: List[Image.Image] = []
+        try:
+            doc = fitz.open(self.current_pdf)
+            for page_num in sorted(section_pages.keys()):
+                page = doc.load_page(page_num - 1)  # PyMuPDF usa 0-index
+                mat = fitz.Matrix(0.5, 0.5)
+                pix = page.get_pixmap(matrix=mat)
+                img_data = pix.tobytes("png")
+                img = Image.open(io.BytesIO(img_data))
+
+                # Agregar número de página
+                draw = ImageDraw.Draw(img)
+                try:
+                    font = ImageFont.truetype("arial.ttf", 16)
+                except:
+                    font = ImageFont.load_default()
+                text = f"{page_num}"
+                bbox = draw.textbbox((0, 0), text, font=font)
+                tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                padding = 2
+                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 180))
+                draw.text((padding, padding), text, fill=(255, 255, 255), font=font)
+
+                thumbnails.append(img)
+            doc.close()
+        except Exception:
+            return []
+        return thumbnails
+
+    def _generate_highlights_info(self, section_name: str, highlights: List[str], section_map: Dict) -> str:
+        """Genera información detallada de los resaltados para mostrar en la interfaz"""
+        if not highlights:
+            return "**No hay fragmentos resaltados en esta sección.**"
+        
+        info_lines = [f"## 📍 Sección: **{section_name}**"]
+        info_lines.append(f"**Total de fragmentos encontrados:** {len(highlights)}")
+        info_lines.append("")
+        
+        # Agrupar por página
+        page_highlights = {}
+        for highlight in highlights:
+            # Buscar en qué página está este highlight
+            for page_num, page_highs in section_map.get(section_name, {}).items():
+                if highlight in page_highs:
+                    page_highlights.setdefault(page_num, []).append(highlight)
+                    break
+        
+        # Mostrar información por página
+        for page_num in sorted(page_highlights.keys()):
+            page_highs = page_highlights[page_num]
+            info_lines.append(f"### 📄 Página {page_num}")
+            info_lines.append(f"**Fragmentos encontrados:** {len(page_highs)}")
+            
+            for i, highlight in enumerate(page_highs, 1):
+                # Limitar la longitud del highlight para mejor legibilidad
+                display_text = highlight[:150] + "..." if len(highlight) > 150 else highlight
+                info_lines.append(f"**{i}.** {display_text}")
+            
+            info_lines.append("")
+        
+        # Agregar información de colores de resaltado
+        info_lines.append("---")
+        info_lines.append("### 🎨 **Leyenda de Colores:**")
+        info_lines.append("- **🟡 Amarillo:** Fragmento completo encontrado")
+        info_lines.append("- **🟠 Naranja:** Palabras clave relevantes")
+        info_lines.append("- **🟢 Verde:** Frases cortas significativas")
+        info_lines.append("")
+        info_lines.append("*Los resaltados se generan automáticamente usando IA para identificar la información más relevante.*")
+        
+        return "\n".join(info_lines)
 
 
 def create_analysis_interface():
@@ -278,9 +429,24 @@ def create_analysis_interface():
                     show_label=True
                 )
                 
-                thumbnail_gallery = gr.HTML(
+                # Panel de información de resaltados
+                with gr.Accordion("🔍 Información de Resaltados", open=False):
+                    highlights_info = gr.Markdown(
+                        value="Selecciona una sección para ver información detallada de los fragmentos resaltados",
+                        label="Detalles de la información fuente"
+                    )
+                
+                # Cambiar a gr.Gallery para soportar clics como en app.py
+                thumbnail_gallery = gr.Gallery(
                     label="📋 Navegador de Páginas",
-                    value="<p style='text-align: center; color: #666;'>Selecciona un documento para ver la galería de páginas</p>"
+                    value=[],
+                    show_label=True,
+                    columns=6,
+                    rows=2,
+                    height="auto",
+                    object_fit="contain",
+                    allow_preview=False,
+                    interactive=True
                 )
 
         # Estados internos
@@ -289,6 +455,7 @@ def create_analysis_interface():
         total_pages_state = gr.State(0)
         full_sections_data = gr.State(pd.DataFrame())
         full_alerts_data = gr.State(pd.DataFrame())
+        current_highlights_state = gr.State([])  # Estado para los highlights actuales
 
         # Eventos
         refresh_btn.click(
@@ -308,7 +475,7 @@ def create_analysis_interface():
             inputs=file_selector,
             outputs=[resumen, sec1, al1, section_jump, section_pages_state, 
                     current_pdf_path, total_pages_state, pdf_image, nav_info, 
-                    thumbnail_gallery, full_sections_data, full_alerts_data],
+                    thumbnail_gallery, full_sections_data, full_alerts_data, highlights_info],
             show_progress="full"
         )
 
@@ -317,14 +484,14 @@ def create_analysis_interface():
             inputs=None,
             outputs=[resumen, sec1, al1, section_jump, section_pages_state,
                     current_pdf_path, total_pages_state, pdf_image, nav_info,
-                    thumbnail_gallery, full_sections_data, full_alerts_data]
+                    thumbnail_gallery, full_sections_data, full_alerts_data, highlights_info]
         )
 
         section_jump.change(
             fn=analysis_page.navigate_to_section,
             inputs=[section_jump, section_pages_state, current_pdf_path, total_pages_state, 
                    full_sections_data, full_alerts_data],
-            outputs=[pdf_image, nav_info, thumbnail_gallery, sec1, al1]
+            outputs=[pdf_image, nav_info, thumbnail_gallery, sec1, al1, highlights_info]
         )
 
         go_btn.click(
@@ -347,6 +514,13 @@ def create_analysis_interface():
             outputs=[pdf_image, nav_info, thumbnail_gallery]
         )
 
+        # NUEVO: navegación por clic en miniaturas (como en app.py)
+        thumbnail_gallery.select(
+            fn=analysis_page.navigate_from_gallery,
+            inputs=[current_pdf_path, section_jump, section_pages_state, total_pages_state],
+            outputs=[pdf_image, nav_info, thumbnail_gallery]
+        )
+
         # Documentación
         gr.Markdown("""
         ---
@@ -355,14 +529,27 @@ def create_analysis_interface():
         **🧭 Navegación Inteligente:**
         - Usa "Filtrar por sección" para ver solo el contenido de una sección específica
         - Al seleccionar una sección específica, automáticamente navega a su página en el PDF
+        - **NUEVO:** La galería de páginas se filtra automáticamente para mostrar solo las páginas que contienen la sección seleccionada
         
         **🎯 Navegación por páginas:**
-        - Los fragmentos importantes se resaltan automáticamente en amarillo
-        - La galería muestra todas las páginas con la página actual destacada
+        - **Sistema de resaltado mejorado:** Los fragmentos importantes se resaltan automáticamente con colores inteligentes
+        - **🟡 Amarillo:** Fragmentos completos encontrados en el análisis
+        - **🟠 Naranja:** Palabras clave relevantes de la sección
+        - **🟢 Verde:** Frases cortas significativas extraídas
+        - La galería muestra solo las páginas relevantes cuando se filtra por sección
+        - Al seleccionar "Todas las secciones" se muestran todas las páginas del documento
         
         **📊 Análisis filtrado:**
         - **Secciones:** Muestra solo el contenido de la sección seleccionada
         - **Alertas:** Filtra problemas específicos de la sección elegida
+        - **Galería:** Se adapta dinámicamente para mostrar solo las páginas fuente de la sección
+        - **🔍 Información de Resaltados:** Panel expandible que muestra detalles de cada fragmento encontrado, incluyendo página fuente y contexto
+        
+        **✨ Mejoras en la información fuente:**
+        - Snippets más precisos y contextuales
+        - Información de fuente y sección incluida en cada fragmento
+        - Resaltado inteligente que identifica automáticamente las partes más relevantes del texto
+        - Leyenda de colores para entender qué tipo de información se está resaltando
         """)
 
     return demo
