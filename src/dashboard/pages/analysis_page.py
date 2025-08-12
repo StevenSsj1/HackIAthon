@@ -370,19 +370,7 @@ class AnalysisPage:
                     info_lines.append(f"  *... y {len(type_highlights) - 2} más*")
                 info_lines.append("")
         
-        # Estadísticas generales
-        info_lines.append("### 📊 **Estadísticas Generales:**")
-        avg_length = sum(len(h) for h in highlights) / len(highlights) if highlights else 0
-        info_lines.append(f"**📏 Longitud promedio de fragmentos:** {avg_length:.0f} caracteres")
-        info_lines.append(f"**🔢 Total de palabras:** {sum(len(h.split()) for h in highlights)}")
-        info_lines.append("")
-        
-        # Información de navegación
-        info_lines.append("### 🧭 **Cómo Navegar:**")
-        info_lines.append("- **Galería de páginas:** Haz clic en cualquier miniatura para ir directamente a esa página")
-        info_lines.append("- **Filtros:** Cambia entre secciones para ver diferentes aspectos del documento")
-        info_lines.append("- **Navegación inteligente:** La galería se adapta automáticamente al filtrar por sección")
-        info_lines.append("")
+
         
         # Leyenda de colores
         info_lines.append("---")
