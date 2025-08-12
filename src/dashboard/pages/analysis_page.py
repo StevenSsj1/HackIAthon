@@ -198,7 +198,17 @@ class AnalysisPage:
             return gr.update(), "Selecciona un documento", gr.update()
         try:
             page_index = int(evt.index)  # índice de la miniatura
-            page = page_index + 1
+            
+            # Si hay una sección seleccionada, mapear el índice a la página real
+            if current_section_name and current_section_name != "Todas las secciones":
+                section_pages = sorted(section_map.get(current_section_name, {}).keys())
+                if page_index < len(section_pages):
+                    page = section_pages[page_index]
+                else:
+                    page = 1
+            else:
+                # Si no hay filtro de sección, usar el índice directamente
+                page = page_index + 1
         except Exception:
             page = 1
         return self.navigate_to_page(pdf_path, page, current_section_name, section_map, total_pages)
@@ -240,17 +250,17 @@ class AnalysisPage:
                 img_data = pix.tobytes("png")
                 img = Image.open(io.BytesIO(img_data))
 
-                # Agregar número de página (opcional, como en app.py)
+                # Agregar número de página más prominente
                 draw = ImageDraw.Draw(img)
                 try:
-                    font = ImageFont.truetype("arial.ttf", 16)
+                    font = ImageFont.truetype("arial.ttf", 20)
                 except:
                     font = ImageFont.load_default()
-                text = f"{i + 1}"
+                text = f"Página {i + 1}"
                 bbox = draw.textbbox((0, 0), text, font=font)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                padding = 2
-                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 180))
+                padding = 4
+                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 200))
                 draw.text((padding, padding), text, fill=(255, 255, 255), font=font)
 
                 thumbnails.append(img)
@@ -269,24 +279,29 @@ class AnalysisPage:
         thumbnails: List[Image.Image] = []
         try:
             doc = fitz.open(self.current_pdf)
-            for page_num in sorted(section_pages.keys()):
+            # Ordenar las páginas para mantener consistencia
+            sorted_pages = sorted(section_pages.keys())
+            
+            for page_num in sorted_pages:
                 page = doc.load_page(page_num - 1)  # PyMuPDF usa 0-index
                 mat = fitz.Matrix(0.5, 0.5)
                 pix = page.get_pixmap(matrix=mat)
                 img_data = pix.tobytes("png")
                 img = Image.open(io.BytesIO(img_data))
 
-                # Agregar número de página
+                # Agregar número de página más prominente para mejor identificación
                 draw = ImageDraw.Draw(img)
                 try:
-                    font = ImageFont.truetype("arial.ttf", 16)
+                    font = ImageFont.truetype("arial.ttf", 20)  # Fuente más grande
                 except:
                     font = ImageFont.load_default()
-                text = f"{page_num}"
+                text = f"Página {page_num}"
                 bbox = draw.textbbox((0, 0), text, font=font)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                padding = 2
-                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 180))
+                padding = 4
+                
+                # Fondo más visible
+                draw.rectangle([0, 0, tw + padding*2, th + padding*2], fill=(0, 0, 0, 200))
                 draw.text((padding, padding), text, fill=(255, 255, 255), font=font)
 
                 thumbnails.append(img)
@@ -304,29 +319,72 @@ class AnalysisPage:
         info_lines.append(f"**Total de fragmentos encontrados:** {len(highlights)}")
         info_lines.append("")
         
-        # Agrupar por página
-        page_highlights = {}
-        for highlight in highlights:
-            # Buscar en qué página está este highlight
-            for page_num, page_highs in section_map.get(section_name, {}).items():
-                if highlight in page_highs:
-                    page_highlights.setdefault(page_num, []).append(highlight)
-                    break
-        
-        # Mostrar información por página
-        for page_num in sorted(page_highlights.keys()):
-            page_highs = page_highlights[page_num]
-            info_lines.append(f"### 📄 Página {page_num}")
-            info_lines.append(f"**Fragmentos encontrados:** {len(page_highs)}")
-            
-            for i, highlight in enumerate(page_highs, 1):
-                # Limitar la longitud del highlight para mejor legibilidad
-                display_text = highlight[:150] + "..." if len(highlight) > 150 else highlight
-                info_lines.append(f"**{i}.** {display_text}")
-            
+        # Información general de la sección
+        if section_name != "Todas las secciones":
+            section_pages = section_map.get(section_name, {})
+            total_pages = len(section_pages)
+            info_lines.append(f"**📚 Páginas que contienen esta sección:** {total_pages}")
+            if total_pages > 0:
+                page_numbers = sorted(section_pages.keys())
+                info_lines.append(f"**📍 Páginas:** {', '.join(map(str, page_numbers))}")
             info_lines.append("")
         
-        # Agregar información de colores de resaltado
+        # Resumen general de contenido encontrado
+        info_lines.append("### 🔍 **Resumen del Contenido Encontrado:**")
+        
+        # Agrupar highlights por tipo de contenido (simulado)
+        content_types = {
+            "garantías": [],
+            "plazos": [],
+            "multas": [],
+            "obligaciones": [],
+            "derechos": [],
+            "otros": []
+        }
+        
+        # Clasificar highlights por palabras clave (simplificado)
+        for highlight in highlights:
+            highlight_lower = highlight.lower()
+            if any(word in highlight_lower for word in ["garantía", "garantías", "aval", "fianza"]):
+                content_types["garantías"].append(highlight)
+            elif any(word in highlight_lower for word in ["plazo", "tiempo", "días", "meses", "años"]):
+                content_types["plazos"].append(highlight)
+            elif any(word in highlight_lower for word in ["multa", "sanción", "penalización", "castigo"]):
+                content_types["multas"].append(highlight)
+            elif any(word in highlight_lower for word in ["debe", "obligado", "responsable", "cumplir"]):
+                content_types["obligaciones"].append(highlight)
+            elif any(word in highlight_lower for word in ["derecho", "puede", "facultad", "libertad"]):
+                content_types["derechos"].append(highlight)
+            else:
+                content_types["otros"].append(highlight)
+        
+        # Mostrar resumen por tipo de contenido
+        for content_type, type_highlights in content_types.items():
+            if type_highlights:
+                info_lines.append(f"**📋 {content_type.title()}:** {len(type_highlights)} fragmentos")
+                # Mostrar solo los primeros 2 ejemplos de cada tipo
+                for i, highlight in enumerate(type_highlights[:2], 1):
+                    display_text = highlight[:120] + "..." if len(highlight) > 120 else highlight
+                    info_lines.append(f"  • {display_text}")
+                if len(type_highlights) > 2:
+                    info_lines.append(f"  *... y {len(type_highlights) - 2} más*")
+                info_lines.append("")
+        
+        # Estadísticas generales
+        info_lines.append("### 📊 **Estadísticas Generales:**")
+        avg_length = sum(len(h) for h in highlights) / len(highlights) if highlights else 0
+        info_lines.append(f"**📏 Longitud promedio de fragmentos:** {avg_length:.0f} caracteres")
+        info_lines.append(f"**🔢 Total de palabras:** {sum(len(h.split()) for h in highlights)}")
+        info_lines.append("")
+        
+        # Información de navegación
+        info_lines.append("### 🧭 **Cómo Navegar:**")
+        info_lines.append("- **Galería de páginas:** Haz clic en cualquier miniatura para ir directamente a esa página")
+        info_lines.append("- **Filtros:** Cambia entre secciones para ver diferentes aspectos del documento")
+        info_lines.append("- **Navegación inteligente:** La galería se adapta automáticamente al filtrar por sección")
+        info_lines.append("")
+        
+        # Leyenda de colores
         info_lines.append("---")
         info_lines.append("### 🎨 **Leyenda de Colores:**")
         info_lines.append("- **🟡 Amarillo:** Fragmento completo encontrado")
@@ -400,18 +458,7 @@ def create_analysis_interface():
                             wrap=True
                         )
 
-                # Controles de navegación manual
-                with gr.Row():
-                    prev_btn = gr.Button("◀️ Anterior", variant="secondary", size="sm")
-                    page_input = gr.Number(
-                        label="Página",
-                        minimum=1,
-                        precision=0,
-                        value=1,
-                        scale=2
-                    )
-                    go_btn = gr.Button("🎯 Ir", variant="primary", size="sm")
-                    next_btn = gr.Button("▶️ Siguiente", variant="secondary", size="sm")
+
                 
                 nav_info = gr.Textbox(
                     label="📍 Estado de navegación",
@@ -494,25 +541,7 @@ def create_analysis_interface():
             outputs=[pdf_image, nav_info, thumbnail_gallery, sec1, al1, highlights_info]
         )
 
-        go_btn.click(
-            fn=analysis_page.navigate_to_page,
-            inputs=[current_pdf_path, page_input, section_jump, section_pages_state, total_pages_state],
-            outputs=[pdf_image, nav_info, thumbnail_gallery]
-        )
 
-        next_btn.click(
-            fn=lambda pdf_path, nav_txt, section, section_map, total_pages: 
-                analysis_page.navigate_relative(pdf_path, nav_txt, 1, section, section_map, total_pages),
-            inputs=[current_pdf_path, nav_info, section_jump, section_pages_state, total_pages_state],
-            outputs=[pdf_image, nav_info, thumbnail_gallery]
-        )
-        
-        prev_btn.click(
-            fn=lambda pdf_path, nav_txt, section, section_map, total_pages: 
-                analysis_page.navigate_relative(pdf_path, nav_txt, -1, section, section_map, total_pages),
-            inputs=[current_pdf_path, nav_info, section_jump, section_pages_state, total_pages_state],
-            outputs=[pdf_image, nav_info, thumbnail_gallery]
-        )
 
         # NUEVO: navegación por clic en miniaturas (como en app.py)
         thumbnail_gallery.select(
@@ -536,8 +565,9 @@ def create_analysis_interface():
         - **🟡 Amarillo:** Fragmentos completos encontrados en el análisis
         - **🟠 Naranja:** Palabras clave relevantes de la sección
         - **🟢 Verde:** Frases cortas significativas extraídas
-        - La galería muestra solo las páginas relevantes cuando se filtra por sección
-        - Al seleccionar "Todas las secciones" se muestran todas las páginas del documento
+        - **Galería inteligente:** Navegación principal a través de miniaturas - haz clic en cualquier página para ir directamente
+        - **Filtrado automático:** Cuando seleccionas una sección, la galería muestra solo las páginas relevantes
+        - **Navegación precisa:** Al hacer clic en una miniatura, te lleva exactamente a la página correcta del PDF
         
         **📊 Análisis filtrado:**
         - **Secciones:** Muestra solo el contenido de la sección seleccionada
@@ -546,10 +576,11 @@ def create_analysis_interface():
         - **🔍 Información de Resaltados:** Panel expandible que muestra detalles de cada fragmento encontrado, incluyendo página fuente y contexto
         
         **✨ Mejoras en la información fuente:**
-        - Snippets más precisos y contextuales
-        - Información de fuente y sección incluida en cada fragmento
-        - Resaltado inteligente que identifica automáticamente las partes más relevantes del texto
-        - Leyenda de colores para entender qué tipo de información se está resaltando
+        - **Análisis inteligente por categorías:** Clasifica automáticamente el contenido en garantías, plazos, multas, obligaciones, derechos y otros
+        - **Resumen general de sección:** Muestra estadísticas y resumen del contenido encontrado, no solo por página
+        - **Información contextual:** Incluye páginas donde se encuentra cada sección y estadísticas generales
+        - **Resaltado inteligente:** Identifica automáticamente las partes más relevantes del texto con colores diferenciados
+        - **Navegación mejorada:** Incluye instrucciones claras sobre cómo navegar por el documento
         """)
 
     return demo
