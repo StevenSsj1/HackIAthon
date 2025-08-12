@@ -29,7 +29,7 @@ class PDFViewer:
         return self.total_pages
     
     def render_page(self, page_num: int, highlights: Optional[List[str]] = None) -> Optional[Image.Image]:
-        """Renderiza una página específica con resaltados opcionales"""
+        """Renderiza una página específica con resaltados inteligentes mejorados"""
         if not self.current_pdf_path or not page_num:
             return None
             
@@ -40,24 +40,32 @@ class PDFViewer:
             mat = fitz.Matrix(2.0, 2.0)
             
             if highlights:
-                # Crear doc temporal para overlays
+                # Crear doc temporal para overlays mejorados
                 temp = fitz.open()
                 tp = temp.new_page(width=page.rect.width, height=page.rect.height)
                 tp.show_pdf_page(tp.rect, doc, page_num - 1)
                 
-                for txt in highlights:
-                    t = (txt or "").strip()
-                    if len(t) < 12:
+                # Procesar cada highlight con estrategias múltiples
+                for snippet in highlights:
+                    if not snippet or len(snippet.strip()) < 10:
                         continue
-                    try:
-                        hits = tp.search_for(t[:100])
-                        for rect in hits:
-                            ann = tp.add_highlight_annot(rect)
-                            ann.set_colors(stroke=[1, 1, 0])
-                            ann.update()
-                    except Exception:
-                        pass
                         
+                    # Estrategia 1: Buscar el snippet completo (si es corto)
+                    if len(snippet) <= 100:
+                        self._highlight_text_exact(tp, snippet, [1, 1, 0])  # Amarillo
+                    
+                    # Estrategia 2: Buscar palabras clave del snippet
+                    keywords = self._extract_keywords(snippet)
+                    for keyword in keywords:
+                        if len(keyword) >= 4:  # Solo palabras significativas
+                            self._highlight_text_exact(tp, keyword, [1, 0.5, 0])  # Naranja
+                    
+                    # Estrategia 3: Buscar frases cortas del snippet
+                    phrases = self._extract_phrases(snippet)
+                    for phrase in phrases:
+                        if 8 <= len(phrase) <= 50:
+                            self._highlight_text_exact(tp, phrase, [0, 1, 0])  # Verde
+                            
                 pix = tp.get_pixmap(matrix=mat)
                 temp.close()
             else:
@@ -69,6 +77,65 @@ class PDFViewer:
             
         except Exception:
             return None
+    
+    def _highlight_text_exact(self, page, text: str, color: List[float]):
+        """Resalta texto exacto en la página con manejo de errores mejorado"""
+        try:
+            # Limpiar y normalizar el texto
+            clean_text = text.strip().replace('\n', ' ').replace('\t', ' ')
+            if len(clean_text) < 3:
+                return
+                
+            # Buscar el texto en la página
+            hits = page.search_for(clean_text)
+            for rect in hits:
+                try:
+                    ann = page.add_highlight_annot(rect)
+                    ann.set_colors(stroke=color)
+                    ann.set_opacity(0.7)  # Hacer el resaltado semi-transparente
+                    ann.update()
+                except Exception:
+                    pass  # Continuar con el siguiente hit
+                    
+        except Exception:
+            pass  # Ignorar errores de búsqueda
+    
+    def _extract_keywords(self, text: str) -> List[str]:
+        """Extrae palabras clave significativas del texto"""
+        import re
+        
+        # Limpiar texto
+        clean_text = re.sub(r'[^\w\s]', ' ', text.lower())
+        
+        # Palabras comunes a ignorar
+        stop_words = {
+            'el', 'la', 'de', 'del', 'y', 'a', 'en', 'un', 'una', 'es', 'se', 'no', 'te', 'lo', 'le', 'da', 'su', 'por', 'son', 'con', 'para', 'al', 'como', 'pero', 'sus', 'me', 'hasta', 'hay', 'donde', 'han', 'quien', 'estan', 'estado', 'desde', 'todo', 'nos', 'durante', 'todos', 'uno', 'les', 'ni', 'contra', 'otros', 'ese', 'eso', 'ante', 'ellos', 'e', 'esto', 'mi', 'antes', 'algunos', 'que', 'unos', 'yo', 'otro', 'otras', 'otra', 'el', 'tanto', 'esa', 'estos', 'mucho', 'quienes', 'nada', 'muchos', 'cual', 'poco', 'ella', 'estar', 'estas', 'algunas', 'algo', 'nosotros'
+        }
+        
+        # Extraer palabras únicas
+        words = re.findall(r'\b\w+\b', clean_text)
+        keywords = [word for word in words if len(word) >= 4 and word not in stop_words]
+        
+        # Retornar solo las primeras 10 palabras clave más relevantes
+        return list(set(keywords))[:10]
+    
+    def _extract_phrases(self, text: str) -> List[str]:
+        """Extrae frases cortas significativas del texto"""
+        import re
+        
+        # Dividir por puntos, comas y otros separadores
+        phrases = re.split(r'[.;,:\n\t]', text)
+        
+        # Filtrar frases válidas
+        valid_phrases = []
+        for phrase in phrases:
+            phrase = phrase.strip()
+            if 8 <= len(phrase) <= 50 and not phrase.isdigit():
+                # Remover espacios múltiples
+                phrase = re.sub(r'\s+', ' ', phrase)
+                valid_phrases.append(phrase)
+        
+        return valid_phrases[:5]  # Solo las primeras 5 frases
     
     def create_thumbnail_gallery(self, current_page: int = 1) -> str:
         """Crea la galería HTML de thumbnails"""
