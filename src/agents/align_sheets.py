@@ -33,6 +33,9 @@ class AlignmentAgent:
         self.max_chars_stitch = max_chars_stitch
         self.topk = topk_retriever
 
+        self._retr_by_path = {}        # cache local de retrievers
+        self._embed_cache = {}         # (pequeño cache para embeddings)
+
     # --- helpers de recuperación ---
 
     def _filter_by_section(self, chunks: List[Document], canon: str) -> List[Document]:
@@ -57,10 +60,16 @@ class AlignmentAgent:
         if not hits:
             return "", []
         return _stitch(hits, max_chars=self.max_chars_stitch)
+    
+    def _get_retr(self, pdf_path: str):
+        r = self._retr_by_path.get(pdf_path)
+        if r is None:
+            r = self.extractor.get_retriever(pdf_path)
+            self._retr_by_path[pdf_path] = r
+        return r
 
-    def _retrieve_against(self, pdf_path: str, canon: str, guidance: str) -> Tuple[str, List[Document]]:
-        # usa retriever híbrido (BM25+MMR) que ya tienes
-        retr = self.extractor.get_retriever(pdf_path)
+    def _retrieve_against(self, pdf_path: str, canon: str, guidance: str):
+        retr = self._get_retr(pdf_path)         # 👈 reusa
         q = f"Sección {canon}. Busca cláusulas y condiciones exactas. Referencias numéricas y plazos."
         if guidance:
             q += " Texto de referencia: " + guidance[:400]
@@ -68,6 +77,14 @@ class AlignmentAgent:
         return _stitch(docs, max_chars=self.max_chars_stitch)
 
     # --- comparación ---
+
+    def _embed(self, text: str):
+        key = text[:4096]  # clave simple (o usa md5)
+        v = self._embed_cache.get(key)
+        if v is None:
+            v = np.array(self.embedder.embed_query(text or ""), dtype="float32")
+            self._embed_cache[key] = v
+        return v
 
     def _cosine(self, a: str, b: str) -> float:
         if not a or not b: return 0.0
