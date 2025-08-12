@@ -216,7 +216,12 @@ class ComparatorAgent:
                     total += 1
                     t = (f.get("tipo") or "").strip().lower()
                     s = (f.get("severidad") or "").strip().lower()
-                    tipo_counts[t] = tipo_counts.get(t, 0) + 1 if t in tipo_counts else tipo_counts["otro"] + 1
+
+                    if t in tipo_counts:
+                        tipo_counts[t] += 1
+                    else:
+                        tipo_counts["otro"] += 1
+
                     if s in sev_counts:
                         sev_counts[s] += 1
             rows.append({

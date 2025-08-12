@@ -1,7 +1,7 @@
 from __future__ import annotations
 import time
 import requests
-from typing import Any, List
+from typing import List
 
 class RUCServiceError(Exception):
     pass

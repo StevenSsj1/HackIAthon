@@ -3,7 +3,7 @@ import sys
 import json
 import pandas as pd
 import gradio as gr
-from typing import List, Tuple, Dict
+from typing import List, Dict
 
 # Asegurar imports relativos al proyecto
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -94,6 +94,7 @@ def _aggregate_severity(items):
 
 
 # --- formateador de alertas (acepta lista[str] o lista[dict]) ---
+# --- formateador de alertas (acepta lista[str] o lista[dict]) ---
 def _format_alert_items(items, *, bullet=True, extra_blank_line=True, include_header=False) -> str:
     """
     items puede ser:
@@ -125,12 +126,15 @@ def _format_alert_items(items, *, bullet=True, extra_blank_line=True, include_he
             tipo = (it.get("tipo") or "hallazgo").strip()
             desc = (it.get("descripcion") or "").strip()
             evid = (it.get("evidencia") or "").strip()
-            sev_raw = (it.get("severidad") or "").strip()
-            sev_lbl = _sev_to_label(sev_raw)         # alta|media|baja|nula
-            sev_emoji = _sev_to_light(sev_lbl)       # 🔴🟠🟢⚪
             rec  = (it.get("recomendacion") or "").strip()
+            sev_raw = (it.get("severidad") or "").strip().lower()
+            if sev_raw in ("alta", "media", "baja"):
+                sev_emoji = _sev_to_light(sev_raw)
+                sev_tag = f"{sev_emoji} [{sev_raw}] "
+            else:
+                sev_tag = ""
 
-            chunk = f"{prefix}{sev_emoji} [{sev_lbl}] {tipo}: {desc}"
+            chunk = f"{prefix}{sev_tag}{tipo}: {desc}"
             if evid:
                 chunk += f"\n   Evidencia: {evid}"
             if rec:
