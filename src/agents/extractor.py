@@ -4,7 +4,7 @@ import pathlib
 import hashlib
 import pickle
 import json
-from typing import Optional
+from typing import Optional, Dict
 
 from src.utils.pdf_parser import chunk_pdf, parse_pdf_text
 from langchain_openai import OpenAIEmbeddings, ChatOpenAI
@@ -31,6 +31,12 @@ class ExtractorAgent:
         self.bm25_cache_dir = bm25_cache_dir or os.path.join(self.persist_dir, "bm25_cache")
         os.makedirs(self.persist_dir, exist_ok=True)
         os.makedirs(self.bm25_cache_dir, exist_ok=True)
+
+        self._vectordb_mem: Dict[str, Chroma] = {}
+        self._bm25_mem: Dict[str, BM25Retriever] = {}
+        self._retriever_mem: Dict[str, EnsembleRetriever] = {}
+        # opcional: cache de chunks ya leídos del índice
+        self._chunks_mem: Dict[str, list[Document]] = {}
 
     # --- Utilidades básicas ---
 
@@ -109,11 +115,17 @@ class ExtractorAgent:
         """
         Devuelve los chunks indexados (contenido + metadata) SIN re-embebear ni re-chunkear.
         """
-        vectordb = self.build_vectorstore(pdf_path)  # respeta caché por archivo
+        key = self._collection_name_for(pdf_path)
+        if key in self._chunks_mem:
+            return self._chunks_mem[key]
+
+        vectordb = self.build_vectorstore(pdf_path)  # respeta caché
         stored = vectordb.get(include=["documents", "metadatas"])
         texts = stored.get("documents", []) or []
         metas = stored.get("metadatas", []) or []
-        return [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
+        docs = [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
+        self._chunks_mem[key] = docs
+        return docs
 
     def get_collection_info(self, pdf_path: str):
         """
@@ -136,6 +148,10 @@ class ExtractorAgent:
         - Inserta con IDs deterministas (doc_id-page-chunk_index)
         """
         collection_name = self._collection_name_for(pdf_path)
+        # Cache en memoria
+        if collection_name in self._vectordb_mem:
+            return self._vectordb_mem[collection_name]
+        
         embedding = OpenAIEmbeddings(model=self.embedding_model, api_key=self.api_key)
 
         # Abre/crea colección
@@ -147,29 +163,26 @@ class ExtractorAgent:
 
         # ¿Ya hay algo? (sin atributos privados)
         existing = vectordb.get(limit=1)
-        if existing and existing.get("ids"):
-            return vectordb  # ya indexado
+        if not (existing and existing.get("ids")):
+            # indexa solo si está vacío
+            doc_name = pathlib.Path(pdf_path).stem
+            chunks = chunk_pdf(
+                pdf_path,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                doc_type=doc_type,
+                doc_name=doc_name,
+                enrich_metadata=True,
+            )
+            to_add_ids = []
+            for i, ch in enumerate(chunks):
+                page = ch.metadata.get("page", "p?")
+                idx = ch.metadata.get("chunk_index", i)
+                doc_id = ch.metadata.get("doc_id")
+                to_add_ids.append(f"{doc_id}-{page}-{idx}")
+            vectordb.add_documents(chunks, ids=to_add_ids)
 
-        # Si está vacía, indexamos con metadata enriquecida y IDs deterministas
-        doc_name = pathlib.Path(pdf_path).stem
-        chunks = chunk_pdf(
-            pdf_path,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            doc_type=doc_type,
-            doc_name=doc_name,
-            enrich_metadata=True,
-        )
-
-        # Deterministic IDs (evita duplicados si se reintenta)
-        to_add_ids = []
-        for i, ch in enumerate(chunks):
-            page = ch.metadata.get("page", "p?")
-            idx = ch.metadata.get("chunk_index", i)
-            doc_id = ch.metadata.get("doc_id")  # = md5(file)
-            to_add_ids.append(f"{doc_id}-{page}-{idx}")
-
-        vectordb.add_documents(chunks, ids=to_add_ids)
+        self._vectordb_mem[collection_name] = vectordb
         return vectordb
 
     # --- BM25 cacheado + Ensemble (BM25 + MMR embeddings) ---
@@ -178,26 +191,28 @@ class ExtractorAgent:
         return os.path.join(self.bm25_cache_dir, f"{collection_name}.pkl")
 
     def _load_or_build_bm25(self, vectordb: Chroma, collection_name: str) -> BM25Retriever:
-        # 1) Intenta BM25 pickle
+        # Cache en memoria primero
+        if collection_name in self._bm25_mem:
+            return self._bm25_mem[collection_name]
+
+        # 1) Pickle en disco
         bm25 = self._load_bm25_cache(collection_name)
-        if bm25 is not None:
-            return bm25
+        if bm25 is None:
+            # 2) Corpus cache o extracción del índice
+            corpus_docs = self._load_corpus_cache(collection_name)
+            if corpus_docs is None:
+                stored = vectordb.get(include=["documents", "metadatas"])
+                texts = stored.get("documents", []) or []
+                metas = stored.get("metadatas", []) or []
+                corpus_docs = [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
+                self._save_corpus_cache(collection_name, corpus_docs)
 
-        # 2) Intenta corpus JSONL
-        corpus_docs = self._load_corpus_cache(collection_name)
-        if corpus_docs is None:
-            # 3) Si no hay corpus en disco, lo extraemos de Chroma una sola vez
-            stored = vectordb.get(include=["documents", "metadatas"])
-            texts = stored.get("documents", []) or []
-            metas = stored.get("metadatas", []) or []
-            corpus_docs = [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
-            # guarda corpus para próximas veces
-            self._save_corpus_cache(collection_name, corpus_docs)
+            bm25 = BM25Retriever.from_documents(corpus_docs)
+            bm25.k = 8
+            self._save_bm25_cache(collection_name, bm25)
 
-        # 4) Construye BM25 en memoria (rápido) y cachea pickle si es posible
-        bm25 = BM25Retriever.from_documents(corpus_docs)
-        bm25.k = 8
-        self._save_bm25_cache(collection_name, bm25)
+        # guarda en memoria para siguientes llamadas
+        self._bm25_mem[collection_name] = bm25
         return bm25
     
     def _collection_name_for(self, pdf_path: str) -> str:
@@ -214,15 +229,23 @@ class ExtractorAgent:
         - Embeddings MMR: k=8, fetch_k=20
         - BM25 cacheado en disco por colección
         """
+        collection_name = self._collection_name_for(pdf_path)
+
+        # Si ya lo construimos, reusar el Ensemble directamente
+        if collection_name in self._retriever_mem:
+            return self._retriever_mem[collection_name]
+        
         vectordb = self.build_vectorstore(pdf_path)
         emb_ret = vectordb.as_retriever(search_type="mmr", search_kwargs={"k": 8, "fetch_k": 20})
 
         # BM25 cacheado por colección
-        collection_name = self._collection_name_for(pdf_path)  # estable, sin atributos privados
+        # collection_name = self._collection_name_for(pdf_path)  # estable, sin atributos privados
         bm25 = self._load_or_build_bm25(vectordb, collection_name)
 
         # Ensamble: prioriza levemente BM25 (términos legales exactos), luego semántica
-        return EnsembleRetriever(retrievers=[bm25, emb_ret], weights=[0.55, 0.45])
+        ens = EnsembleRetriever(retrievers=[bm25, emb_ret], weights=[0.55, 0.45])
+        self._retriever_mem[collection_name] = ens
+        return ens
 
     # --- QA ---
 
