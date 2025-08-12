@@ -10,6 +10,7 @@ from src.dashboard.pages.modules.visualization_pdf import PDFViewer
 from src.dashboard.pages.modules.navigation_section import SectionNavigator
 from src.dashboard.pages.modules.filter import DataFilter
 from src.dashboard.pages.modules.document_manager import DocumentManager
+from src.dashboard.pages.modules.text_highlighter import TextHighlighter
 
 import fitz  # PyMuPDF
 from PIL import Image, ImageDraw, ImageFont
@@ -24,6 +25,7 @@ class AnalysisPage:
         self.section_navigator = SectionNavigator()
         self.data_filter = DataFilter()
         self.document_manager = DocumentManager()
+        self.text_highlighter = TextHighlighter()
         
         # Estados de la aplicación
         self.current_pdf = ""
@@ -311,77 +313,8 @@ class AnalysisPage:
         return thumbnails
 
     def _generate_highlights_info(self, section_name: str, highlights: List[str], section_map: Dict) -> str:
-        """Genera información detallada de los resaltados para mostrar en la interfaz"""
-        if not highlights:
-            return "**No hay fragmentos resaltados en esta sección.**"
-        
-        info_lines = [f"## 📍 Sección: **{section_name}**"]
-        info_lines.append(f"**Total de fragmentos encontrados:** {len(highlights)}")
-        info_lines.append("")
-        
-        # Información general de la sección
-        if section_name != "Todas las secciones":
-            section_pages = section_map.get(section_name, {})
-            total_pages = len(section_pages)
-            info_lines.append(f"**📚 Páginas que contienen esta sección:** {total_pages}")
-            if total_pages > 0:
-                page_numbers = sorted(section_pages.keys())
-                info_lines.append(f"**📍 Páginas:** {', '.join(map(str, page_numbers))}")
-            info_lines.append("")
-        
-        # Resumen general de contenido encontrado
-        info_lines.append("### 🔍 **Resumen del Contenido Encontrado:**")
-        
-        # Agrupar highlights por tipo de contenido (simulado)
-        content_types = {
-            "garantías": [],
-            "plazos": [],
-            "multas": [],
-            "obligaciones": [],
-            "derechos": [],
-            "otros": []
-        }
-        
-        # Clasificar highlights por palabras clave (simplificado)
-        for highlight in highlights:
-            highlight_lower = highlight.lower()
-            if any(word in highlight_lower for word in ["garantía", "garantías", "aval", "fianza"]):
-                content_types["garantías"].append(highlight)
-            elif any(word in highlight_lower for word in ["plazo", "tiempo", "días", "meses", "años"]):
-                content_types["plazos"].append(highlight)
-            elif any(word in highlight_lower for word in ["multa", "sanción", "penalización", "castigo"]):
-                content_types["multas"].append(highlight)
-            elif any(word in highlight_lower for word in ["debe", "obligado", "responsable", "cumplir"]):
-                content_types["obligaciones"].append(highlight)
-            elif any(word in highlight_lower for word in ["derecho", "puede", "facultad", "libertad"]):
-                content_types["derechos"].append(highlight)
-            else:
-                content_types["otros"].append(highlight)
-        
-        # Mostrar resumen por tipo de contenido
-        for content_type, type_highlights in content_types.items():
-            if type_highlights:
-                info_lines.append(f"**📋 {content_type.title()}:** {len(type_highlights)} fragmentos")
-                # Mostrar solo los primeros 2 ejemplos de cada tipo
-                for i, highlight in enumerate(type_highlights[:2], 1):
-                    display_text = highlight[:120] + "..." if len(highlight) > 120 else highlight
-                    info_lines.append(f"  • {display_text}")
-                if len(type_highlights) > 2:
-                    info_lines.append(f"  *... y {len(type_highlights) - 2} más*")
-                info_lines.append("")
-        
-
-        
-        # Leyenda de colores
-        info_lines.append("---")
-        info_lines.append("### 🎨 **Leyenda de Colores:**")
-        info_lines.append("- **🟡 Amarillo:** Fragmento completo encontrado")
-        info_lines.append("- **🟠 Naranja:** Palabras clave relevantes")
-        info_lines.append("- **🟢 Verde:** Frases cortas significativas")
-        info_lines.append("")
-        info_lines.append("*Los resaltados se generan automáticamente usando IA para identificar la información más relevante.*")
-        
-        return "\n".join(info_lines)
+        """Genera información detallada de los resaltados usando el módulo TextHighlighter"""
+        return self.text_highlighter.generate_highlights_info(section_name, highlights, section_map)
 
 
 def create_analysis_interface():
@@ -566,9 +499,9 @@ def create_analysis_interface():
         **✨ Mejoras en la información fuente:**
         - **Análisis inteligente por categorías:** Clasifica automáticamente el contenido en garantías, plazos, multas, obligaciones, derechos y otros
         - **Resumen general de sección:** Muestra estadísticas y resumen del contenido encontrado, no solo por página
-        - **Información contextual:** Incluye páginas donde se encuentra cada sección y estadísticas generales
+        - **Información contextual:** Incluye páginas donde se encuentra cada sección
         - **Resaltado inteligente:** Identifica automáticamente las partes más relevantes del texto con colores diferenciados
-        - **Navegación mejorada:** Incluye instrucciones claras sobre cómo navegar por el documento
+        - **Módulo separado:** La lógica de resaltado y clasificación está ahora en un módulo independiente para mejor mantenimiento
         """)
 
     return demo

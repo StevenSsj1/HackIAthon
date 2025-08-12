@@ -33,7 +33,7 @@ def list_uploaded_pdfs() -> List[List]:
                     name,  # Título
                     round(file_size / 1024, 1),  # Tamaño en KB
                     file_date,  # Fecha
-                    "👁️ Ver | 🗑️ Eliminar"  # Acciones
+                    "👁️ Ver"  # Acciones
                 ])
     return files
 
@@ -63,7 +63,9 @@ def build_files_html() -> str:
         view_link = f"<a href='/analysis?file={name}'>👁️ Ver</a>"
         # eliminar como placeholder (no implementado)
         delete_tag = "<span style='color:#aaa'>🗑️ Eliminar</span>"
-        html.append(
+        
+        # Construir cada fila como una cadena completa y separada
+        row_html = (
             "<tr>"
             f"<td style='padding:6px 4px'>{idx}</td>"
             f"<td style='padding:6px 4px'>{name}</td>"
@@ -72,6 +74,7 @@ def build_files_html() -> str:
             f"<td style='padding:6px 4px'>{view_link} | {delete_tag}</td>"
             "</tr>"
         )
+        html.append(row_html)
 
     html += ["</tbody>", "</table>", "</div>"]
     return "".join(html)
@@ -89,9 +92,8 @@ def unique_destination_path(dir_path: str, base_name: str) -> str:
 
 def handle_upload(new_file_path: str):
     if not new_file_path:
-        # Sin cambios
-        files = list_uploaded_pdfs()
-        return gr.update(value=files), gr.update(value=None)
+        # Sin cambios - siempre retornar HTML
+        return gr.update(value=build_files_html()), gr.update(value=None)
 
     if not new_file_path.lower().endswith(".pdf"):
         raise gr.Error("Solo se permiten archivos PDF")
@@ -99,8 +101,6 @@ def handle_upload(new_file_path: str):
     # Copiar al repositorio de uploads con nombre único
     dest_path = unique_destination_path(UPLOADS_DIR, os.path.basename(new_file_path))
     shutil.copy2(new_file_path, dest_path)
-
-    files = list_uploaded_pdfs()
 
     # Procesar automáticamente el documento subido (análisis)
     try:
@@ -112,6 +112,7 @@ def handle_upload(new_file_path: str):
     except Exception as e:
         # No interrumpir la subida si el análisis falla
         print(f"[handle_upload] Advertencia: fallo al analizar automáticamente {dest_path}: {e}")
+    
     # Retornar: actualizar tabla (HTML) + limpiar campo de subida
     return gr.update(value=build_files_html()), gr.update(value=None)
 
